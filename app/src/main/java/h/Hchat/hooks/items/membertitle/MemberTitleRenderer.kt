@@ -61,10 +61,12 @@ class MemberTitleRenderer(
         val method = locateUsernameBindMethod() ?: return false
         return try {
             HookRegistry.get().intercept(method, "member_title.username_bind") { chain ->
-                val result = chain.proceed()
-                runCatching { handleUsernameBind(chain) }
-                    .onFailure { logger("群成员头衔绑定失败", it) }
-                result
+                try {
+                    chain.proceed()
+                } finally {
+                    runCatching { handleUsernameBind(chain) }
+                        .onFailure { logger("群成员头衔绑定失败", it) }
+                }
             }
             usernameBindInstalled = true
             true

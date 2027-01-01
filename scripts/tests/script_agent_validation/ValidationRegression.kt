@@ -89,11 +89,14 @@ fun main(args: Array<String>) {
         "XposedInterface.HookHandle handle;", "MethodHook.MethodHookParam param;",
         "type = XposedInterfaceClass;", "type = MethodHookClass;", "type = KavaReflectorClass;",
         "KavaReflector.readField(target, name);", "hookBefore(member, callback);",
-        "hookAfter(member, callback);", "hookReplace(member, callback);", "unhook(handle);"
+        "hookAfter(member, callback);", "hookReplace(member, callback);", "unhook(handle);",
+        "hookIntercept(member, 100, callback);", "invokeOrigin(member, receiver, args);",
+        "hookAllMethods(owner, name, callback);", "hookAllConstructors(owner, callback);", "deoptimize(member);"
     ).forEach { checkHookWarning(it, "反射或 Hook") }
     listOf(
         "import de.robv.android.xposed.*;", "type = XposedBridgeClass;", "type = XposedHelpersClass;",
-        "type = XC_MethodHookClass;", "XC_MethodHook.MethodHookParam param;", "XC_MethodReplacement callback;"
+        "type = XC_MethodHookClass;", "XC_MethodHook.MethodHookParam param;", "XC_MethodReplacement callback;",
+        "XposedBridge.hookMethod(member, new XC_MethodHook() { protected void beforeHookedMethod(MethodHookParam p) throws Throwable { super.beforeHookedMethod(p); } });"
     ).forEach { checkHookWarning(it, "旧版 Xposed") }
     check(ScriptPluginAgentValidator.validate(draft("void onLoad() { log(\"ready\"); }")).warnings.isEmpty())
 

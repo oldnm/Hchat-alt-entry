@@ -19,6 +19,9 @@ class FakeLoginVersionFeature : LiveHookFeature(
     FakeLoginVersionSettings.PREFS_NAME,
     FakeLoginVersionSettings.KEY_ENABLE
 ) {
+    @Volatile
+    private var hookActive = false
+
     override fun featureId(): String = ID
 
     override fun name(): String = "登录版本兼容"
@@ -26,18 +29,23 @@ class FakeLoginVersionFeature : LiveHookFeature(
     override fun onFeatureInit(context: FeatureContext) {
         registerSettingsProvider(FakeLoginVersionSettingsProvider())
         subscribe(Events.DexReady::class.java) {
-            if (isEnabled(context.hostContext())) scheduleInstall(context)
+            if (hookActive && enabled(context)) scheduleInstall(context)
         }
     }
 
-    override fun enabled(context: FeatureContext): Boolean = isEnabled(context.hostContext())
+    override fun enabled(context: FeatureContext): Boolean {
+        return isEnabled(context.hostContext()) &&
+            !isHostAlreadyUpToDate(context.hostContext(), context.hostClassLoader())
+    }
 
     override fun installHooks(context: FeatureContext): Boolean {
+        hookActive = true
         scheduleInstall(context)
         return true
     }
 
     override fun onHooksDisabled(context: FeatureContext) {
+        hookActive = false
         DexInstallScheduler.cancel(ID)
     }
 
@@ -48,24 +56,31 @@ class FakeLoginVersionFeature : LiveHookFeature(
             stage = DexInstallScheduler.Stage.BRIDGE,
             priority = -100
         ) {
-            if (!isEnabled(context.hostContext())) return@schedule false
+            if (!hookActive || !enabled(context)) return@schedule true
             installHook(context)
         }
     }
 
     private fun installHook(context: FeatureContext): Boolean {
+        if (!hookActive || !enabled(context)) return true
         val method = locateFillBaseRequest(context) ?: return false
+        val getTypeMethod = findMethodAny(method.parameterTypes[1], "getType")
+        val setClientVersionMethod = findMethodAny(
+            method.parameterTypes[0],
+            "setClientVersion",
+            Integer.TYPE
+        )
+        if (!hookActive || !enabled(context)) return true
         HookRegistry.get().intercept(method, ID) { chain ->
             val result = chain.proceed()
-            val args = chain.args
-            if (args.size == 2 && isEnabled(context.hostContext()) && isLoginCgi(args[1])) {
-                val setter = findMethodAny(
-                    args[0]?.javaClass,
-                    "setClientVersion",
-                    Integer.TYPE
-                )
+            if (!hookActive) return@intercept result
+            val req = chain.getArg(0) ?: return@intercept result
+            val reqResp = chain.getArg(1) ?: return@intercept result
+            if (isLoginCgi(reqResp, getTypeMethod)) {
+                val setter = setClientVersionMethod
+                    ?: findMethodAny(req.javaClass, "setClientVersion", Integer.TYPE)
                 if (setter == null ||
-                    !KavaReflector.invokeSuccessfully(setter, args[0], SPOOFED_CLIENT_VERSION)
+                    !KavaReflector.invokeSuccessfully(setter, req, SPOOFED_CLIENT_VERSION)
                 ) {
                     HLog.e("$TAG 登录版本兼容未能设置认证请求版本号")
                 }
@@ -121,8 +136,12 @@ class FakeLoginVersionFeature : LiveHookFeature(
         return method
     }
 
-    private fun isLoginCgi(request: Any?): Boolean {
-        val type = KavaReflector.invokeMethod(request, "getType") as? Int ?: return false
+    private fun isLoginCgi(request: Any?, cachedGetType: Method?): Boolean {
+        val type = if (cachedGetType != null) {
+            KavaReflector.invoke(cachedGetType, request) as? Int
+        } else {
+            KavaReflector.invokeMethod(request, "getType") as? Int
+        } ?: return false
         return type == MANUAL_AUTH_CGI ||
             type == SECURE_MANUAL_AUTH_CGI ||
             type == AUTO_AUTH_CGI ||
@@ -161,7 +180,19 @@ class FakeLoginVersionFeature : LiveHookFeature(
         fun isEnabled(context: Context?): Boolean {
             if (context == null) return false
             return HchatStorage.preferences(context, FakeLoginVersionSettings.PREFS_NAME)
-                .getBoolean(FakeLoginVersionSettings.KEY_ENABLE, FakeLoginVersionSettings.DEFAULT_ENABLE)
+                .getBoolean(
+                    FakeLoginVersionSettings.KEY_ENABLE,
+                    FakeLoginVersionSettings.defaultEnable(context)
+                )
+        }
+
+        @JvmStatic
+        fun isHostAlreadyUpToDate(context: Context?, loader: ClassLoader?): Boolean {
+            return FakeLoginVersionSettings.isHostAlreadyUpToDate(
+                context,
+                loader,
+                SPOOFED_CLIENT_VERSION
+            )
         }
     }
 }

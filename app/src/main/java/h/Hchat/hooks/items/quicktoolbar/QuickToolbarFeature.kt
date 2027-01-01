@@ -372,14 +372,17 @@ private class QuickToolbarRuntime(
     private fun onFooterAttached(footer: View) {
         if (!active) return
         synchronized(attachedFooters) { attachedFooters[footer] = true }
-        val config = QuickToolbarSettings.read(prefs)
-        if (!config.enabled) return
-        ensureDetachListener(footer)
-        val overlay = synchronized(overlays) {
-            overlays.getOrPut(footer) { QuickToolbarOverlay(footer, config) }
+        mainHandler.post {
+            if (!active || !footer.isAttachedToWindow) return@post
+            val config = QuickToolbarSettings.read(prefs)
+            if (!config.enabled) return@post
+            ensureDetachListener(footer)
+            val overlay = synchronized(overlays) {
+                overlays.getOrPut(footer) { QuickToolbarOverlay(footer, config) }
+            }
+            overlay.updateConfig(config)
+            scheduleFooterRefresh(footer, listOf(0L, 250L, 1200L))
         }
-        overlay.updateConfig(config)
-        scheduleFooterRefresh(footer, listOf(0L, 250L, 1200L))
     }
 
     private fun onFooterDetached(footer: View) {
@@ -388,8 +391,12 @@ private class QuickToolbarRuntime(
         if (listener != null) footer.removeOnAttachStateChangeListener(listener)
         cancelFooterRefreshes(footer)
         iconRetryCount.remove(footer)
-        val overlay = synchronized(overlays) { overlays.remove(footer) }
-        overlay?.destroy()
+        val overlay = synchronized(overlays) { overlays.remove(footer) } ?: return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            overlay.destroy(deferViewRemoval = true)
+        } else {
+            mainHandler.post { overlay.destroy(deferViewRemoval = false) }
+        }
     }
 
     private fun refreshForAppPanel(panel: Any, delaysMs: List<Long>) {

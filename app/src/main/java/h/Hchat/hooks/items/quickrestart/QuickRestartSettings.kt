@@ -1,6 +1,6 @@
-package h.Hchat.hooks.items.quickterminate
+package h.Hchat.hooks.items.quickrestart
 
-object QuickTerminateSettings {
+object QuickRestartSettings {
     const val PREFS_NAME = "Hchat_quick_terminate_config"
     const val KEY_ENABLE = "quick_terminate_enable"
     const val DEFAULT_ENABLE = false

@@ -207,7 +207,7 @@ private class FloatingChatFooterRuntime(
                         override fun afterHookedMethod(param: MethodHookParam) {
                             val footer = param.thisObject as? View ?: return
                             if (!chatFooterClass.isInstance(footer)) return
-                            onFooterObserved(footer, conversationChanged = false)
+                            onFooterObserved(footer, conversationChanged = false, deferApply = true)
                         }
                     }
                 )
@@ -314,7 +314,11 @@ private class FloatingChatFooterRuntime(
         walk(decor)
     }
 
-    private fun onFooterObserved(footer: View, conversationChanged: Boolean) {
+    private fun onFooterObserved(
+        footer: View,
+        conversationChanged: Boolean,
+        deferApply: Boolean = false
+    ) {
         if (!active) return
         synchronized(attachedFooters) { attachedFooters[footer] = true }
         val runOnMain = {
@@ -328,7 +332,7 @@ private class FloatingChatFooterRuntime(
                 }
             }
         }
-        if (Looper.myLooper() == Looper.getMainLooper()) {
+        if (!deferApply && Looper.myLooper() == Looper.getMainLooper()) {
             runOnMain()
         } else {
             mainHandler.post(runOnMain)
@@ -367,8 +371,12 @@ private class FloatingChatFooterRuntime(
         synchronized(attachedFooters) { attachedFooters.remove(footer) }
         val listener = synchronized(detachListeners) { detachListeners.remove(footer) }
         if (listener != null) footer.removeOnAttachStateChangeListener(listener)
-        val controller = synchronized(controllers) { controllers.remove(footer) }
-        controller?.destroy()
+        val controller = synchronized(controllers) { controllers.remove(footer) } ?: return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            controller.destroy(deferViewRemoval = true)
+        } else {
+            mainHandler.post { controller.destroy(deferViewRemoval = false) }
+        }
     }
 
     private fun isViewOwnedByActivity(view: View, activity: Activity): Boolean {

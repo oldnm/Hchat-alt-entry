@@ -80,6 +80,11 @@ public abstract class MethodHook implements XposedInterface.Hooker {
             return result;
         }
 
+        public Object getResultOrThrowable() throws Throwable {
+            if (throwable != null) throw throwable;
+            return result;
+        }
+
         public void setResult(Object value) {
             result = value;
             throwable = null;

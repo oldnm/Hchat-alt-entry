@@ -1,7 +1,6 @@
 package h.Hchat.hooks.items.script
 
 import android.app.Activity
-import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Looper
 import android.text.TextUtils
@@ -23,6 +22,7 @@ import me.hd.wauxv.data.bean.MsgInfoBean
 import me.hd.wauxv.data.bean.info.FriendInfo
 import me.hd.wauxv.data.bean.info.GroupInfo
 import me.hd.wauxv.plugin.api.callback.PluginCallBack
+import me.yun.silk.AacCodec
 import me.yun.silk.SilkCodec
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -980,20 +980,9 @@ class ScriptWaBridge @JvmOverloads internal constructor(
         if (filePath.isNullOrBlank()) return 0L
         val file = File(filePath)
         if (!file.isFile) return 0L
-        runCatching {
-            durationCodec.getDuration(file.absolutePath)
-        }.getOrDefault(0L).takeIf { it > 0L }?.let { return it }
-        val retriever = MediaMetadataRetriever()
-        return runCatching {
-            retriever.setDataSource(file.absolutePath)
-            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                ?.toLongOrNull()
-                ?: 0L
-        }.onFailure {
-            bridge.log("读取音频时长失败: ${it.message}")
-        }.getOrDefault(0L).also {
-            runCatching { retriever.release() }
-        }
+        val duration = AacCodec.getDurationCompat(file.absolutePath, durationCodec, false)
+        if (duration == 0) bridge.log("读取音频时长失败")
+        return duration.toLong()
     }
 
     fun get(url: String?, headerMap: Map<*, *>?, callback: Consumer<String?>?) {

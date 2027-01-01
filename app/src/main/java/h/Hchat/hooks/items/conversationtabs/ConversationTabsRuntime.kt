@@ -15,9 +15,12 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.widget.AbsListView
+import android.widget.BaseAdapter
 import android.widget.FrameLayout
+import android.widget.HeaderViewListAdapter
 import android.widget.LinearLayout
 import android.widget.ListView
+import android.widget.WrapperListAdapter
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +38,8 @@ import h.Hchat.ui.miuix.liquid.ChatEmbeddedComposeOwner
 import h.Hchat.utils.HLog
 import h.Hchat.utils.KavaReflector
 import java.lang.ref.WeakReference
+import java.lang.reflect.Field
+import java.util.LinkedList
 import java.util.WeakHashMap
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
@@ -103,8 +108,26 @@ internal object ConversationTabsRuntime {
 
     private data class SpacerHeader(
         val wrapper: LinearLayout,
-        val spacer: View
+        val spacer: View,
+        var lastHeaderCount: Int = -1,
+        var lastSpacerIndex: Int = -1
     )
+
+    private data class SpacerMoveResult(
+        val found: Boolean,
+        val moved: Boolean,
+        val targetIndex: Int
+    )
+
+    private val listHeaderInfosField: Field? by lazy {
+        KavaReflector.findFieldRecursive(ListView::class.java, "mHeaderViewInfos")
+    }
+    private val headerAdapterInfosField: Field? by lazy {
+        KavaReflector.findFieldRecursive(HeaderViewListAdapter::class.java, "mHeaderViewInfos")
+    }
+    private val absListDataSetObserverField: Field? by lazy {
+        KavaReflector.findFieldRecursive(AbsListView::class.java, "mDataSetObserver")
+    }
 
     private data class Host(
         val root: ViewGroup,
@@ -478,11 +501,16 @@ internal object ConversationTabsRuntime {
         return true
     }
 
-    /** Inserts a transparent HeaderView after TaskBarContainer so scrolled chats glide behind the floating glass bar. */
+    /**
+     * Inserts a transparent HeaderView immediately after TaskBarContainer (before WeChat banners
+     * such as NetWarnBanner / PC-login banner) so both banners and scrolled chats start below the
+     * floating glass tab bar and glide behind it when scrolling.
+     */
     private fun ensureListSpacer(list: View, heightPx: Int): Boolean {
         val existing = list.getTag(SPACER_TAG_ID) as? SpacerHeader
         if (existing != null) {
             var changed = false
+            var becameVisible = false
             val lp = existing.spacer.layoutParams
             if (lp != null && lp.height != heightPx) {
                 lp.height = heightPx
@@ -492,10 +520,29 @@ internal object ConversationTabsRuntime {
             if (existing.spacer.visibility != View.VISIBLE) {
                 existing.spacer.visibility = View.VISIBLE
                 changed = true
+                becameVisible = true
             }
             if (existing.wrapper.visibility != View.VISIBLE) {
                 existing.wrapper.visibility = View.VISIBLE
                 changed = true
+                becameVisible = true
+            }
+            val headerCount = readHeaderViewsCount(list)
+            var spacerIndex = existing.lastSpacerIndex
+            if (headerCount != existing.lastHeaderCount || spacerIndex < 0) {
+                val move = ensureSpacerAfterTaskBar(list, existing.wrapper)
+                val updatedCount = readHeaderViewsCount(list)
+                existing.lastHeaderCount = updatedCount
+                if (move.targetIndex >= 0) {
+                    spacerIndex = move.targetIndex
+                    existing.lastSpacerIndex = spacerIndex
+                }
+                if (move.moved) {
+                    changed = true
+                    reanchorIfNearTop(list, spacerIndex.coerceAtLeast(0), updatedCount)
+                }
+            } else if (becameVisible) {
+                reanchorIfNearTop(list, spacerIndex.coerceAtLeast(0), headerCount)
             }
             return changed
         }
@@ -546,12 +593,227 @@ internal object ConversationTabsRuntime {
             false
         }
         if (!added) return false
-        list.setTag(SPACER_TAG_ID, SpacerHeader(wrapper, spacer))
-        val firstVisible = readFirstVisiblePosition(list)
-        if (firstVisible in 1..headerCount + 1) {
-            anchorListToFirstHeader(list)
-        }
+        val move = ensureSpacerAfterTaskBar(list, wrapper)
+        val newHeaderCount = readHeaderViewsCount(list)
+        val spacerIndex = move.targetIndex.takeIf { it >= 0 } ?: 1
+        list.setTag(
+            SPACER_TAG_ID,
+            SpacerHeader(
+                wrapper = wrapper,
+                spacer = spacer,
+                lastHeaderCount = newHeaderCount,
+                lastSpacerIndex = spacerIndex
+            )
+        )
+        reanchorIfNearTop(list, spacerIndex, newHeaderCount)
         return true
+    }
+
+    private fun reanchorIfNearTop(list: View, spacerIndex: Int, headerCount: Int) {
+        val firstVisible = readFirstVisiblePosition(list)
+        if (firstVisible in spacerIndex..headerCount + 1) {
+            anchorListToFirstHeader(list, spacerIndex)
+        }
+    }
+
+    private fun ensureSpacerAfterTaskBar(list: View, wrapper: View): SpacerMoveResult {
+        return runCatching {
+            if (list is ListView) {
+                ensureListViewSpacerAfterTaskBar(list, wrapper)
+            } else {
+                ensureRecyclerSpacerAfterTaskBar(list, wrapper)
+            }
+        }.getOrElse {
+            HLog.e("$TAG 调整顶部占位 Header 顺序失败", it)
+            SpacerMoveResult(found = false, moved = false, targetIndex = -1)
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun ensureListViewSpacerAfterTaskBar(list: ListView, wrapper: View): SpacerMoveResult {
+        val listInfos = listHeaderInfosField
+            ?.let { KavaReflector.readField(it, list) as? MutableList<Any?> }
+        val adapterInfos = (list.adapter as? HeaderViewListAdapter)?.let { headerAdapter ->
+            headerAdapterInfosField?.let { KavaReflector.readField(it, headerAdapter) as? MutableList<Any?> }
+        }
+        val clvHeaders = findConversationListHeaderLinkedList(list, wrapper)
+
+        val primaryList = listInfos ?: adapterInfos
+        if (primaryList != null) {
+            val primaryMove = moveSpacerInMutableList(primaryList, wrapper)
+            var moved = primaryMove.moved
+            if (adapterInfos != null && adapterInfos !== primaryList) {
+                if (moveSpacerInMutableList(adapterInfos, wrapper).moved) moved = true
+            }
+            if (clvHeaders != null && clvHeaders !== primaryList && clvHeaders !== adapterInfos) {
+                if (moveSpacerInMutableList(clvHeaders, wrapper).moved) moved = true
+            }
+            if (moved) {
+                notifyListViewHeadersChanged(list)
+            }
+            return SpacerMoveResult(
+                found = primaryMove.found,
+                moved = moved,
+                targetIndex = primaryMove.targetIndex
+            )
+        }
+
+        if (clvHeaders != null) {
+            return moveSpacerWithPublicListApiFallback(list, wrapper, clvHeaders)
+        }
+        return SpacerMoveResult(found = false, moved = false, targetIndex = -1)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun ensureRecyclerSpacerAfterTaskBar(list: View, wrapper: View): SpacerMoveResult {
+        val pendingList = findMutableHeaderListOnObject(list, wrapper, stopAt = ViewGroup::class.java)
+        if (pendingList != null) {
+            val move = moveSpacerInMutableList(pendingList, wrapper)
+            if (move.moved) list.requestLayout()
+            return move
+        }
+        val adapter = KavaReflector.invokeMethod(list, "getAdapter") ?: return SpacerMoveResult(false, false, -1)
+        val adapterHeaders = findMutableHeaderListOnObject(adapter, wrapper, stopAt = Any::class.java)
+            ?: return SpacerMoveResult(false, false, -1)
+        val move = moveSpacerInMutableList(adapterHeaders, wrapper)
+        if (move.moved) {
+            KavaReflector.invokeMethod(adapter, "notifyDataSetChanged")
+            list.requestLayout()
+        }
+        return move
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun findConversationListHeaderLinkedList(list: ListView, wrapper: View): MutableList<Any?>? {
+        var clazz: Class<*>? = list.javaClass
+        while (clazz != null && clazz != ListView::class.java && clazz != Any::class.java) {
+            for (field in KavaReflector.declaredFields(clazz)) {
+                if (KavaReflector.isStatic(field)) continue
+                if (!List::class.java.isAssignableFrom(field.type)) continue
+                val value = KavaReflector.readField(field, list) as? MutableList<Any?> ?: continue
+                if (value is LinkedList<*> || value.any { it is ListView.FixedViewInfo }) {
+                    if (value.any { extractHeaderView(it) === wrapper }) {
+                        return value
+                    }
+                }
+            }
+            clazz = clazz.superclass
+        }
+        return null
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun findMutableHeaderListOnObject(target: Any, wrapper: View, stopAt: Class<*>): MutableList<Any?>? {
+        var clazz: Class<*>? = target.javaClass
+        while (clazz != null && clazz != stopAt && clazz != Any::class.java) {
+            for (field in KavaReflector.declaredFields(clazz)) {
+                if (KavaReflector.isStatic(field)) continue
+                if (!List::class.java.isAssignableFrom(field.type)) continue
+                val value = KavaReflector.readField(field, target) as? MutableList<Any?> ?: continue
+                if (value.any { extractHeaderView(it) === wrapper }) {
+                    return value
+                }
+            }
+            clazz = clazz.superclass
+        }
+        return null
+    }
+
+    private fun moveSpacerInMutableList(headers: MutableList<Any?>, wrapper: View): SpacerMoveResult {
+        val curIdx = headers.indexOfFirst { extractHeaderView(it) === wrapper }
+        if (curIdx < 0) return SpacerMoveResult(found = false, moved = false, targetIndex = -1)
+        val taskBarIdx = headers.indexOfFirst { isTaskBarHeaderView(extractHeaderView(it)) }
+        val targetIdx = if (taskBarIdx >= 0) taskBarIdx + 1 else 0
+        val effectiveTarget = if (curIdx < targetIdx) {
+            (targetIdx - 1).coerceIn(0, headers.lastIndex)
+        } else {
+            targetIdx.coerceIn(0, headers.lastIndex)
+        }
+        if (curIdx == effectiveTarget) {
+            return SpacerMoveResult(found = true, moved = false, targetIndex = curIdx)
+        }
+        val entry = headers.removeAt(curIdx)
+        val insertIdx = effectiveTarget.coerceIn(0, headers.size)
+        headers.add(insertIdx, entry)
+        return SpacerMoveResult(found = true, moved = true, targetIndex = insertIdx)
+    }
+
+    private fun moveSpacerWithPublicListApiFallback(
+        list: ListView,
+        wrapper: View,
+        clvHeaders: MutableList<Any?>
+    ): SpacerMoveResult {
+        val curIdx = clvHeaders.indexOfFirst { extractHeaderView(it) === wrapper }
+        if (curIdx < 0) return SpacerMoveResult(found = false, moved = false, targetIndex = -1)
+        val taskBarIdx = clvHeaders.indexOfFirst { isTaskBarHeaderView(extractHeaderView(it)) }
+        val targetIdx = (if (taskBarIdx >= 0) taskBarIdx + 1 else 0).coerceIn(0, clvHeaders.lastIndex)
+        if (curIdx == targetIdx) {
+            return SpacerMoveResult(found = true, moved = false, targetIndex = curIdx)
+        }
+        val toReadd = ArrayList<ListView.FixedViewInfo>()
+        for (index in targetIdx until clvHeaders.size) {
+            val info = clvHeaders[index] as? ListView.FixedViewInfo ?: continue
+            val view = info.view ?: continue
+            if (view === wrapper || isTaskBarHeaderView(view)) continue
+            toReadd.add(info)
+        }
+        list.removeHeaderView(wrapper)
+        for (info in toReadd) {
+            list.removeHeaderView(info.view)
+        }
+        list.addHeaderView(wrapper, null, false)
+        for (info in toReadd) {
+            list.addHeaderView(info.view, info.data, info.isSelectable)
+        }
+        return SpacerMoveResult(found = true, moved = true, targetIndex = targetIdx)
+    }
+
+    private fun notifyListViewHeadersChanged(list: ListView) {
+        var adapter: Any? = list.adapter
+        var notified = false
+        var depth = 0
+        while (adapter != null && depth < 6) {
+            if (adapter is BaseAdapter) {
+                adapter.notifyDataSetChanged()
+                notified = true
+                break
+            }
+            adapter = if (adapter is WrapperListAdapter) adapter.wrappedAdapter else null
+            depth++
+        }
+        if (!notified) {
+            val observer = absListDataSetObserverField?.let { KavaReflector.readField(it, list) }
+            if (observer != null) {
+                KavaReflector.invokeMethod(observer, "onChanged")
+            } else {
+                list.invalidateViews()
+            }
+        }
+        list.requestLayout()
+    }
+
+    private fun extractHeaderView(entry: Any?): View? {
+        if (entry == null) return null
+        if (entry is View) return entry
+        if (entry is ListView.FixedViewInfo) return entry.view
+        var clazz: Class<*>? = entry.javaClass
+        while (clazz != null && clazz != Any::class.java) {
+            for (field in KavaReflector.declaredFields(clazz)) {
+                if (KavaReflector.isStatic(field)) continue
+                if (View::class.java.isAssignableFrom(field.type)) {
+                    (KavaReflector.readField(field, entry) as? View)?.let { return it }
+                }
+            }
+            clazz = clazz.superclass
+        }
+        return null
+    }
+
+    private fun isTaskBarHeaderView(view: View?): Boolean {
+        if (view == null) return false
+        val name = view.javaClass.name
+        if (name.contains("TaskBarContainer") || name.contains("HeaderContainer")) return true
+        return view.javaClass.interfaces.any { it.name.startsWith("com.tencent.mm.plugin.taskbar.") }
     }
 
     private fun collapseListSpacer(list: View?) {
@@ -577,14 +839,15 @@ internal object ConversationTabsRuntime {
         (KavaReflector.invokeMethod(list, "getFirstVisiblePosition") as? Int) ?: -1
     }
 
-    private fun anchorListToFirstHeader(list: View) {
+    private fun anchorListToFirstHeader(list: View, targetPosition: Int = 1) {
+        val safePos = targetPosition.coerceAtLeast(0)
         val rvMethod = KavaReflector.findMethodRecursive(
             list.javaClass,
             "setSelectionWithOffset",
             Int::class.javaPrimitiveType!!
         )
         if (rvMethod != null) {
-            KavaReflector.invoke(rvMethod, list, 1)
+            KavaReflector.invoke(rvMethod, list, safePos)
             return
         }
         val lvMethod = KavaReflector.findMethodRecursive(
@@ -593,7 +856,7 @@ internal object ConversationTabsRuntime {
             Int::class.javaPrimitiveType!!
         )
         if (lvMethod != null) {
-            KavaReflector.invoke(lvMethod, list, 1)
+            KavaReflector.invoke(lvMethod, list, safePos)
         }
     }
 

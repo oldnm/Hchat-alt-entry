@@ -9,6 +9,7 @@ import h.Hchat.event.Events;
 import h.Hchat.hooks.api.contact.WeChatAccountApi;
 import h.Hchat.hooks.api.model.WeChatParsedMessage;
 import h.Hchat.hooks.core.HookRegistry;
+import h.Hchat.hooks.items.messageblock.MessageBlockRuntime;
 import h.Hchat.utils.KavaReflector;
 
 import java.lang.reflect.Method;
@@ -105,11 +106,22 @@ public final class WeChatMessageEventApi {
         if (eventBus != null) eventBus.unsubscribe(subscription);
     }
 
+    private WeChatParsedMessage parseMessage(Object addMsg) {
+        String selfWxId = accountApi != null ? accountApi.selfWxId() : "";
+        return parseApi.parseAddMsg(addMsg, selfWxId);
+    }
+
+    /** 独立的礼物、红包回调也沿用公共消息的入站判定。 */
+    public boolean isBlockedAddMsg(Object addMsg) {
+        if (addMsg == null || parseApi == null || !MessageBlockRuntime.hasSuppressed()) return false;
+        WeChatParsedMessage parsed = parseMessage(addMsg);
+        return parsed != null && MessageBlockRuntime.shouldSuppress(parsed);
+    }
+
     private void dispatchAddMsg(Object addMsg) {
         try {
-            String selfWxId = accountApi != null ? accountApi.selfWxId() : "";
-            WeChatParsedMessage parsed = parseApi.parseAddMsg(addMsg, selfWxId);
-            if (parsed == null) return;
+            WeChatParsedMessage parsed = parseMessage(addMsg);
+            if (parsed == null || MessageBlockRuntime.shouldSuppress(parsed)) return;
             eventBus.post(new Events.MessageReceived(
                     parsed.xml, parsed.sender, parsed.talker, parsed.content,
                     String.valueOf(parsed.type), parsed.createTimeSeconds, parsed.msgSvrId,
@@ -153,12 +165,13 @@ public final class WeChatMessageEventApi {
             long svrId = readPatSvrId(patMsg);
             if (TextUtils.isEmpty(fromUser) || TextUtils.isEmpty(pattedUser)) return;
             if (!isRecentPat(createTime)) return;
+            String talker = talkerArg instanceof String ? (String) talkerArg : "";
+            if (MessageBlockRuntime.shouldSuppress(talker, svrId, 0L)) return;
             String key = fromUser + ":" + pattedUser + ":" + svrId + ":" + createTime + ":" + template;
             long now = System.currentTimeMillis();
             Long previous = recentPatEvents.put(key, now);
             if (previous != null && now - previous < 300000L) return;
             cleanupPatEvents(now);
-            String talker = talkerArg instanceof String ? (String) talkerArg : "";
             eventBus.post(new Events.PatDetected(
                     fromUser,
                     pattedUser,

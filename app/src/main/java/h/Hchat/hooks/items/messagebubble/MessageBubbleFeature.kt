@@ -231,10 +231,10 @@ private class MessageBubbleRenderer(
         val customTextColorActive = textColorPrefs.getBoolean(
             MessageTextColorSettings.KEY_ENABLE,
             MessageTextColorSettings.DEFAULT_ENABLE
-        ) && (messageType?.let(WeChatMessageTypes::isText) == true ||
+        ) && (messageType?.let(WeChatMessageTypes::isChatText) == true ||
             messageType?.let(WeChatMessageTypes::isVoice) == true || isGroupSolitaireMessage ||
             isQuoteMessage || isChatRecordMessage(messageType, messageContent) ||
-            (messageType != null && messageType in VOIP_MESSAGE_TYPES))
+            messageType?.let(WeChatMessageTypes::isVoip) == true)
         val autoTextContrast = kind != MessageBubbleKind.GENERAL || !customTextColorActive
         val associatedTextTargets = if (messageType?.let(WeChatMessageTypes::isVoice) == true) {
             resolveVoiceTextTargets(root, state.nativeHolder)
@@ -462,10 +462,10 @@ private class MessageBubbleRenderer(
         isSystemMessage: Boolean
     ): Boolean {
         if (messageType == null) return false
-        if (WeChatMessageTypes.isText(messageType) ||
+        if (WeChatMessageTypes.isChatText(messageType) ||
             WeChatMessageTypes.isVoice(messageType) ||
             isSystemMessage ||
-            messageType in VOIP_MESSAGE_TYPES
+            WeChatMessageTypes.isVoip(messageType)
         ) {
             return true
         }
@@ -1278,7 +1278,6 @@ private class MessageBubbleRenderer(
         const val CACHE_ADAPTER_BIND = "adapter_bind"
         const val VOICE_MESSAGE_TYPE = 34
         const val MIN_TEXT_CONTRAST = 4.5
-        val VOIP_MESSAGE_TYPES = setOf(50, 1000052, 1000053)
         val RED_PACKET_TYPE_PATTERN = Regex("<type>\\s*2001\\s*</type>")
         val TRANSFER_TYPE_PATTERN = Regex("<type>\\s*(2000|2011)\\s*</type>")
         val QUOTE_TYPE_PATTERN = Regex("<type>\\s*57\\s*</type>", RegexOption.IGNORE_CASE)

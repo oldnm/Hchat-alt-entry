@@ -1627,7 +1627,7 @@ private class CustomBottomBarHost(
         composeHost.visibility = View.GONE
         restoreBottomBlur(root)
         if (activity.isFinishing || activity.isDestroyed) {
-            restoreOnMain()
+            android.os.Handler(Looper.getMainLooper()).post(::restoreOnMain)
         }
     }
 

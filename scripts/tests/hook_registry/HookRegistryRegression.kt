@@ -39,6 +39,7 @@ private class Framework : XposedInterface {
     val deoptimized = mutableListOf<Executable>()
     var priority: Int? = null
     var failAfter: Int? = null
+    var expectScriptChain = false
     var lastHandle: Handle? = null
     lateinit var lastHooker: XposedInterface.Hooker
 
@@ -91,7 +92,8 @@ private class Framework : XposedInterface {
         override fun setPriority(value: Int) = apply { priority = value }
         override fun setExceptionMode(value: XposedInterface.ExceptionMode) = apply { mode = value }
         override fun intercept(hooker: XposedInterface.Hooker): Handle {
-            check(mode == if (id == null) XposedInterface.ExceptionMode.PASSTHROUGH else XposedInterface.ExceptionMode.PROTECTIVE)
+            val protective = id != null || expectScriptChain
+            check(mode == if (protective) XposedInterface.ExceptionMode.PROTECTIVE else XposedInterface.ExceptionMode.PASSTHROUGH)
             if (hooker is MethodHook) check(priority == hooker.priority)
             lastHooker = hooker
             failAfter?.let { remaining ->
@@ -115,6 +117,32 @@ private class Call(private val next: (Int) -> Any?) : XposedInterface.Chain {
         check(++calls == 1)
         return next(args.single() as Int)
     }
+}
+
+private fun verifyScriptChains(registry: HookRegistry, framework: Framework) {
+    framework.expectScriptChain = true
+    val first = registry.hook(target, 85) { chain -> chain.proceed(arrayOf(2)) } as Handle
+    check(first.id == null && framework.priority == 85)
+    val second = registry.hook(target, 85) { "replacement" } as Handle
+    check(second !== first && first.active && registry.size() == 2)
+    val call = Call { "abcd".substring(it) }
+    check(first.callback.intercept(call) == "cd" && call.calls == 1)
+    check(second.callback.intercept(call) == "replacement" && call.calls == 1)
+    registry.unhook(first)
+    check(second.active && registry.size() == 1)
+    framework.failAfter = 1
+    check(runCatching {
+        registry.hookAllMethods(String::class.java, "substring", 70) { it.proceed() }
+    }.isFailure)
+    check(framework.lastHandle?.active == false && registry.size() == 1)
+    framework.failAfter = null
+    registry.unhook(second)
+    val constructors = registry.hookAllConstructors(String::class.java, 80) { it.proceed() }
+    check(constructors.size == String::class.java.declaredConstructors.size && framework.priority == 80)
+    constructors.forEach(registry::unhook)
+    framework.expectScriptChain = false
+    check(registry.size() == 0)
+    println("PASS: independent script interceptors, priority, protective mode and batch rollback")
 }
 
 private fun verifyChain(framework: Framework) {
@@ -145,6 +173,7 @@ private fun verifyChain(framework: Framework) {
     val recover = object : MethodHook() {
         override fun afterHookedMethod(param: MethodHookParam) {
             check(param.throwable === original && param.hasThrowable())
+            check(runCatching { param.getResultOrThrowable() }.exceptionOrNull() === original)
             param.result = "recovered"
         }
     }
@@ -374,6 +403,7 @@ fun main(args: Array<String>) {
         return
     }
     verifyChain(framework)
+    verifyScriptChains(registry, framework)
     verifyOwnerAndFailureHandling(registry)
     verifyLiveFeature(registry)
     check(registry.deoptimize(target) && framework.deoptimized.single() == target)

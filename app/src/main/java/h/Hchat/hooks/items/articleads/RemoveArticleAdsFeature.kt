@@ -29,7 +29,7 @@ class RemoveArticleAdsFeature : BaseFeature() {
 
     override fun onFeatureInit(context: FeatureContext) {
         registerSettingsProvider(object : SimpleFeatureSettingsProvider(
-            ID, name(), "仅适配微信 8.0.80；拦截公众号文章页中已识别的广告，保留正文和正常评论",
+            ID, name(), "支持微信 8.0.80/8.0.81，隐藏公众号文章页中已识别的广告",
             FeatureSettingsProvider.CATEGORY_PRACTICAL
         ) {})
     }
@@ -61,7 +61,11 @@ class RemoveArticleAdsFeature : BaseFeature() {
         const val ID = "remove_article_ads"
         const val KEY_ENABLE = "enabled"
         const val DEFAULT_ENABLE = false
-        const val SUPPORTED_WECHAT_VERSION = "8.0.80"
+        private val pageClients = mapOf(
+            "8.0.80" to "com.tencent.mm.plugin.webview.core.f3",
+            "8.0.81" to "y85.f3"
+        )
+        val SUPPORTED_WECHAT_VERSIONS = pageClients.keys
         private const val TAG = "[Hchat:ArticleAds]"
         @Volatile private var runtime: ArticleAdsRuntime? = null
         @Volatile private var mounted = false
@@ -109,8 +113,9 @@ class RemoveArticleAdsFeature : BaseFeature() {
             fun install() {
                 val version = context.hostContext().packageManager
                     .getPackageInfo(context.hostContext().packageName, 0).versionName.orEmpty()
-                    if (version != SUPPORTED_WECHAT_VERSION) {
-                    lastError = "当前仅核对微信 8.0.80，检测到 $version"
+                val clientName = pageClients[version]
+                if (clientName == null) {
+                    lastError = "当前仅核对微信 ${SUPPORTED_WECHAT_VERSIONS.joinToString("/")}，检测到 $version"
                     AdFeatureLog.e("$TAG $lastError")
                     return
                 }
@@ -119,13 +124,15 @@ class RemoveArticleAdsFeature : BaseFeature() {
                     ?: error("XWeb WebView 不存在")
                 val mmWeb = KavaReflector.loadClass("com.tencent.mm.ui.widget.MMWebView", loader)
                     ?: error("MMWebView 不存在")
-                val client = KavaReflector.loadClass("com.tencent.mm.plugin.webview.core.f3", loader)
-                    ?: error("文章控制器不存在")
+                val client = KavaReflector.loadClass(clientName, loader)
+                    ?: error("微信 $version 文章控制器 $clientName 不存在")
                 val activity = KavaReflector.loadClass("com.tencent.mm.plugin.webview.ui.tools.WebViewUI", loader)
                     ?: error("网页容器不存在")
                 val finish = KavaReflector.findDeclaredMethod(client, "p", web, String::class.java)
-                    ?: error("文章页面完成回调不存在")
-                check(finish.returnType == Void.TYPE && !KavaReflector.isStatic(finish))
+                    ?: error("微信 $version 未找到 $clientName.p(WebView,String)")
+                check(finish.returnType == Void.TYPE && !KavaReflector.isStatic(finish) && !KavaReflector.isAbstract(finish)) {
+                    "微信 $version 文章页面完成回调签名异常 $finish"
+                }
                 evaluate = KavaReflector.findMethodRecursive(
                     mmWeb, "evaluateJavascript", String::class.java, ValueCallback::class.java
                 ) ?: error("脚本执行接口不存在")

@@ -151,7 +151,7 @@ internal object ConversationGroupHomeProjection {
             return (legacy.isNotEmpty() || modern.isNotEmpty()) &&
                 (legacy.isEmpty() || roots.size == 1 && notices.size >= legacy.size) &&
                 (modern.isEmpty() || modern.all { page ->
-                    updates.any { it.declaringClass.isAssignableFrom(page.declaringClass) }
+                    updates.any { page.declaringClass.isAssignableFrom(it.declaringClass) }
                 })
         }
         if (!cacheComplete(methods)) {

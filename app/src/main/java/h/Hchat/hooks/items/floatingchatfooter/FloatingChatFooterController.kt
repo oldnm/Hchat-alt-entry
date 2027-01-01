@@ -319,7 +319,9 @@ internal class FloatingChatFooterController(
         host.postOnAnimation(resumeRefreshRunnable)
     }
 
-    fun destroy() {
+    fun destroy() = destroy(deferViewRemoval = false)
+
+    fun destroy(deferViewRemoval: Boolean) {
         checkMainThread()
         if (destroyed) return
         destroyed = true
@@ -331,7 +333,6 @@ internal class FloatingChatFooterController(
         detachListeners()
         attached = false
         restore()
-        (host.parent as? ViewGroup)?.removeView(host)
         runCatching { composeView.disposeComposition() }
         refsCache = null
         sourceViewState = null
@@ -339,6 +340,23 @@ internal class FloatingChatFooterController(
         owner.clear(composeView)
         owner.clear(host)
         owner.destroy()
+        runCatching { host.removeAllViews() }
+        detachOverlayHost(host, deferViewRemoval)
+    }
+
+    private fun detachOverlayHost(view: View, deferViewRemoval: Boolean) {
+        if (view.visibility != View.GONE) {
+            view.visibility = View.GONE
+        }
+        val removeFromParent = {
+            runCatching { (view.parent as? ViewGroup)?.removeView(view) }
+            Unit
+        }
+        if (deferViewRemoval) {
+            android.os.Handler(Looper.getMainLooper()).post(removeFromParent)
+        } else {
+            removeFromParent()
+        }
     }
 
     private var subscribedVtoRef: WeakReference<ViewTreeObserver>? = null

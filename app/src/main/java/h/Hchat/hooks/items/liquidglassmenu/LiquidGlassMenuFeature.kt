@@ -80,15 +80,17 @@ private class LiquidGlassMenuController(
         }
         return runCatching {
             HookRegistry.get().intercept(tryShowMethod, "${LiquidGlassMenuFeature.ID}.try_show") { chain ->
-                val result = chain.proceed()
-                runCatching {
-                    val instance = chain.thisObject ?: return@runCatching
-                    val config = LiquidGlassMenuSettings.read(prefs)
-                    if (config.enabled) styleShowingPopups(instance, config)
-                }.onFailure { error ->
-                    HLog.e("$TAG 应用长按菜单液态玻璃失败: ${error.message}", error)
+                try {
+                    chain.proceed()
+                } finally {
+                    runCatching {
+                        val instance = chain.thisObject ?: return@runCatching
+                        val config = LiquidGlassMenuSettings.read(prefs)
+                        if (config.enabled) styleShowingPopups(instance, config)
+                    }.onFailure { error ->
+                        HLog.e("$TAG 应用长按菜单液态玻璃失败: ${error.message}", error)
+                    }
                 }
-                result
             }
             installed = true
             true

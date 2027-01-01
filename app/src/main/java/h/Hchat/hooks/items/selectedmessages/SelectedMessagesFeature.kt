@@ -405,6 +405,10 @@ private class SelectedMessagesHooker(
         snapshots: List<SelectedMessageSnapshot>,
         exitTarget: MultiSelectMessageUi.ExitTarget
     ) {
+        if (!officialSender.ensureInstalled()) {
+            toast(activity, "微信原生群发助手通道不可用")
+            return
+        }
         val unsupported = officialSender.unsupportedLabels(snapshots)
         if (unsupported.isNotEmpty()) {
             toast(activity, "原生群发不支持: ${unsupported.joinToString("、")}")

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.hooks.core.HookRegistry
 import h.Hchat.hooks.core.LiveHookFeature
@@ -60,10 +61,39 @@ private class AutoOriginalImageRuntime(
                 ?: return@forEach
             if (hookMethod(method)) installed++
         }
+        if (hookChatPicker()) installed++
         if (installed == 0) {
-            HLog.e("$TAG 未找到图片发送页面 onCreate Hook 入口")
+            HLog.e("$TAG 未找到聊天选图入口，微信 ${WeChatApis.version()?.versionName()}")
         }
         return installed > 0
+    }
+
+    private fun hookChatPicker(): Boolean {
+        val arguments = KavaReflector.loadClass(CHAT_PICKER_ARGUMENTS, classLoader) ?: return false
+        val constructor = KavaReflector.findConstructor(
+            arguments, String::class.java, String::class.java,
+            java.lang.Boolean.TYPE, java.lang.Long.TYPE, java.lang.Boolean.TYPE, java.lang.Boolean.TYPE,
+            String::class.java, String::class.java, java.lang.Long.TYPE
+        ) ?: run {
+            HLog.e("$TAG 微信 ${WeChatApis.version()?.versionName()} 未找到 $CHAT_PICKER_ARGUMENTS(String,String,Z,J,Z,Z,String,String,J)")
+            return false
+        }
+        return runCatching {
+            HookRegistry.get().intercept(constructor, "auto_original_image.chat_picker") { chain ->
+                val toUser = chain.getArg(1) as? String
+                // 新相册在启动前复制原图初值，@app 对应旧相册的来源 12。
+                if (toUser.isNullOrBlank() || toUser.endsWith("@app") || !AutoOriginalImageFeature.isEnabled(context)) {
+                    return@intercept chain.proceed()
+                }
+                val args = chain.args.toTypedArray()
+                args[5] = true // initialSendOriginal
+                chain.proceed(args)
+            }
+            true
+        }.getOrElse {
+            HLog.e("$TAG 微信 ${WeChatApis.version()?.versionName()} 安装新版聊天选图 Hook 失败 $constructor", it)
+            false
+        }
     }
 
     private fun hookMethod(method: Method): Boolean {
@@ -99,6 +129,8 @@ private class AutoOriginalImageRuntime(
     companion object {
         private const val TAG = "[Hchat:AutoOriginalImage]"
         private const val CHAT_SOURCE_TYPE = 3
+        private const val CHAT_PICKER_ARGUMENTS =
+            "com.tencent.mm.plugin.picker.scene.chatting.ChattingLocalMediaPickerFeatureArguments"
         private val TARGET_CLASSES = listOf(
             "com.tencent.mm.plugin.gallery.ui.AlbumPreviewUI",
             "com.tencent.mm.plugin.gallery.ui.ImagePreviewUI"

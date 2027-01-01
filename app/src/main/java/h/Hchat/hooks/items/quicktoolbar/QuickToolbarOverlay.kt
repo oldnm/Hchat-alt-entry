@@ -351,7 +351,9 @@ internal class QuickToolbarOverlay(
         host.postOnAnimation(resumeRefreshRunnable)
     }
 
-    fun destroy() {
+    fun destroy() = destroy(deferViewRemoval = false)
+
+    fun destroy(deferViewRemoval: Boolean) {
         checkMainThread()
         if (destroyed) return
         destroyed = true
@@ -364,7 +366,6 @@ internal class QuickToolbarOverlay(
         detachListeners()
         ChatFooterChromeCoordinator.clearToolbar(chatFooter)
         restoreFooterDivider()
-        (host.parent as? ViewGroup)?.removeView(host)
         runCatching { composeView.disposeComposition() }
         attachedParentRef = null
         backdropSourceState = null
@@ -374,6 +375,23 @@ internal class QuickToolbarOverlay(
         owner.clear(composeView)
         owner.clear(host)
         owner.destroy()
+        runCatching { host.removeAllViews() }
+        detachOverlayHost(host, deferViewRemoval)
+    }
+
+    private fun detachOverlayHost(view: View, deferViewRemoval: Boolean) {
+        if (view.visibility != View.GONE) {
+            view.visibility = View.GONE
+        }
+        val removeFromParent = {
+            runCatching { (view.parent as? ViewGroup)?.removeView(view) }
+            Unit
+        }
+        if (deferViewRemoval) {
+            android.os.Handler(Looper.getMainLooper()).post(removeFromParent)
+        } else {
+            removeFromParent()
+        }
     }
 
     private fun scheduleLayoutSync() {

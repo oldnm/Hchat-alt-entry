@@ -72,8 +72,10 @@ private class CallRingtoneBlockHooker(
         if (installed) return true
         return runCatching {
             val directionMethods = locateDirectionMethods()
-            val multiTalkDirectionMethods = locateMultiTalkDirectionMethods()
             val coreAccesses = locateCoreStartAccesses()
+            val multiTalkDirectionMethods = locateMultiTalkDirectionMethods(
+                legacyMultiTalkOptional = coreAccesses.isNotEmpty()
+            )
             if (directionMethods.isEmpty() && multiTalkDirectionMethods.isEmpty() && coreAccesses.isEmpty()) {
                 return false
             }
@@ -170,15 +172,24 @@ private class CallRingtoneBlockHooker(
         return result
     }
 
-    private fun locateMultiTalkDirectionMethods(): List<Method> {
+    private fun locateMultiTalkDirectionMethods(legacyMultiTalkOptional: Boolean): List<Method> {
         val runtimeKey = runtimeKey()
-        DexMethodCache.loadList(
+        val cached = DexMethodCache.loadList(
             methodCache,
             runtimeKey,
             context.hostClassLoader(),
             CACHE_MULTI_TALK_DIRECTION_METHODS
-        ).takeIf { methods -> methods.isNotEmpty() && methods.all(::isMultiTalkDirectionMethod) }
-            ?.let { return it }
+        )
+        if (cached.isNotEmpty()) {
+            if (cached.all(::isMultiTalkDirectionMethod)) return cached
+            methodCache.edit().remove(CACHE_MULTI_TALK_SCAN_RUNTIME).apply()
+        }
+        DexMethodCache.clear(methodCache, runtimeKey, CACHE_MULTI_TALK_DIRECTION_METHODS)
+        if (legacyMultiTalkOptional &&
+            methodCache.getString(CACHE_MULTI_TALK_SCAN_RUNTIME, "") == runtimeKey
+        ) {
+            return emptyList()
+        }
 
         val routeData = runCatching {
             context.dexKitBridge().findMethod(
@@ -188,7 +199,7 @@ private class CallRingtoneBlockHooker(
             )
         }.getOrElse {
             logger("定位微信群通话铃声路由失败", it)
-            emptyList()
+            return emptyList()
         }
         val methods = routeData.mapNotNull { data ->
             val route = runCatching {
@@ -206,8 +217,12 @@ private class CallRingtoneBlockHooker(
         }.distinctBy { it.toGenericString() }
 
         if (methods.isEmpty()) {
-            DexMethodCache.clear(methodCache, runtimeKey, CACHE_MULTI_TALK_DIRECTION_METHODS)
-            logger("未定位微信群通话铃声入口", null)
+            if (legacyMultiTalkOptional) {
+                methodCache.edit().putString(CACHE_MULTI_TALK_SCAN_RUNTIME, runtimeKey).apply()
+            } else {
+                methodCache.edit().remove(CACHE_MULTI_TALK_SCAN_RUNTIME).apply()
+                logger("未定位微信群通话铃声入口", null)
+            }
         } else {
             DexMethodCache.saveList(
                 methodCache,
@@ -215,6 +230,7 @@ private class CallRingtoneBlockHooker(
                 CACHE_MULTI_TALK_DIRECTION_METHODS,
                 methods
             )
+            methodCache.edit().putString(CACHE_MULTI_TALK_SCAN_RUNTIME, runtimeKey).apply()
         }
         return methods
     }
@@ -383,6 +399,7 @@ private class CallRingtoneBlockHooker(
         const val CACHE_PREFS = "Hchat_call_ringtone_block_method_cache"
         const val CACHE_DIRECTION_METHODS = "direction_methods_v1"
         const val CACHE_MULTI_TALK_DIRECTION_METHODS = "multi_talk_direction_methods_v1"
+        const val CACHE_MULTI_TALK_SCAN_RUNTIME = "multi_talk_scan_runtime_v1"
         const val CACHE_CORE_START_METHODS = "core_start_methods_v1"
         const val CACHE_CORE_ACK_METHODS = "core_ack_methods_v1"
         const val CACHE_CORE_SCAN_RUNTIME = "core_scan_runtime_v1"

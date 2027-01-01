@@ -14,6 +14,8 @@ import java.util.Set;
 
 
 import h.Hchat.dexkit.DexFinder;
+import h.Hchat.hooks.api.core.WeChatApis;
+import h.Hchat.hooks.api.message.WeChatMessageEventApi;
 import h.Hchat.hooks.core.HookRegistry;
 import h.Hchat.hooks.items.payment.detect.RedPacketParser;
 import h.Hchat.hooks.items.payment.detect.RedPacketReflector;
@@ -90,6 +92,8 @@ public class GiftMessageHook {
             xml = content.substring(split + 2);
         }
         if (xml.indexOf("<orderid>") < 0) return;
+        WeChatMessageEventApi events = WeChatApis.messageEvents();
+        if (events != null && events.isBlockedAddMsg(addMsg)) return;
 
         final String orderId = RedPacketParser.getXmlParamByTag(xml, "orderid");
         if (TextUtils.isEmpty(orderId)) return;

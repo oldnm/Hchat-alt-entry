@@ -144,7 +144,7 @@ process=main
 注意事项：
 
 - 只要上表已经列出，就不要再手动导入，避免 WA 旧插件迁移时因为类名或包名不同导致加载失败。
-- 旧版 Xposed 框架类不兼容，脚本环境不提供旧类名或对应的全局变量。迁移时请删除旧导入，改用下文的 Hook 和反射全局函数。
+- 旧插件可沿用下文列出的 Xposed 类名和回调。新插件优先使用全局 Hook 和反射函数。
 - Hchat 已兼容 `me.hd.wauxv.data.bean.info.FriendInfo` 和 `me.hd.wauxv.data.bean.info.GroupInfo`。旧 WA 插件如果强转这两个类型，`getFriendList()` 和 `getGroupList()` 可以直接使用。
 - Hchat 已内置 `com.alibaba.fastjson2:fastjson2`，旧插件可以继续使用 `JSON`、`JSONObject`、`JSONArray`、`JSONPath` 等 fastjson2 写法。
 - 脚本里自定义 `class Foo { ... }` 且没有显式构造函数时，Hchat 会自动补一个空构造，兼容 `new Foo()` 这类旧 WA 插件写法。
@@ -1977,7 +1977,15 @@ startTransform(7, pluginDir + "/a.mp3", cacheDir + "/a.aac", 44100, new java.uti
 | `hookBefore(Member member, Consumer callback)` | 前置 Hook。目标方法执行前调用 `callback`。 |
 | `hookAfter(Member member, Consumer callback)` | 后置 Hook。目标方法执行后调用 `callback`。 |
 | `hookReplace(Member member, Function callback)` | 替换 Hook。使用 `callback` 的返回值作为原方法返回值。 |
-| `unhook(Object handle)` | 取消某个 Hook。 |
+| `hookBefore(Member member, int priority, Consumer callback)` | 按指定优先级注册前置回调。 |
+| `hookAfter(Member member, int priority, Consumer callback)` | 按指定优先级注册后置回调。 |
+| `hookReplace(Member member, int priority, Function callback)` | 按指定优先级注册替换回调。 |
+| `hookIntercept(Member member, Function callback)` | 拦截一次方法或构造器调用，返回单个句柄。 |
+| `hookAllMethods(Class owner, String name, Function callback)` | 拦截本类声明的所有同名非抽象方法，返回句柄集合 `Set`。 |
+| `hookAllConstructors(Class owner, Function callback)` | 拦截本类声明的全部构造器，返回句柄集合 `Set`。 |
+| `invokeOrigin(Member member, Object receiver, Object[] args)` | 通过 API 102 的 `ORIGIN` 调用原始方法。静态方法和构造器传 `null` 作为接收者。构造器返回新实例。 |
+| `deoptimize(Member member)` | 对指定方法或构造器请求取消编译优化，返回框架的布尔结果。 |
+| `unhook(Object handle)` | 解除本插件的单个句柄或整组句柄。 |
 
 参数说明：
 
@@ -1991,7 +1999,7 @@ startTransform(7, pluginDir + "/a.mp3", cacheDir + "/a.aac", 44100, new java.uti
 `param` 提供以下字段和方法：
 
 - `method`、`thisObject`、`args`：目标成员、调用对象和参数数组。
-- `getResult()` / `setResult(value)`：读取或设置返回值。
+- `getResult()`、`setResult(value)` 读取或设置结果。`getResultOrThrowable()` 在有异常时抛出原异常，其余情况返回结果。
 - `hasThrowable()`、`getThrowable()` / `setThrowable(error)`：判断是否有异常、读取或设置异常。
 - `getObjectExtra(key)` / `setObjectExtra(key, value)`：按键读取或设置本次调用的附加数据。
 
@@ -2016,6 +2024,29 @@ void onUnload() {
     }
 }
 ```
+
+### API 102 链式回调
+
+`hookIntercept`、`hookAllMethods` 和 `hookAllConstructors` 支持在最后一个回调参数前传入 `int priority`。省略时使用 `XposedInterface.PRIORITY_DEFAULT`。优先级越高越早进入，后置逻辑按相反顺序退出。批量注册中途失败会撤销本次已经安装的句柄。
+
+`Function.apply(Object chain)` 收到当前线程的 `XposedInterface.Chain`。用 `getExecutable()`、`getThisObject()` 和 `getArgs()` 读成员、接收者与只读参数列表。直接返回值可提前结束调用。继续执行时调用一次 `chain.proceed()`，改参时传入新的 `Object[]`。仅在回调期间使用该对象，下游抛错时直接传播，避免重试造成重复调用。
+
+```java
+Object handle = hookIntercept(method, 80, new Function() {
+    public Object apply(Object chain) throws Throwable {
+        log(chain.getExecutable().getName());
+        return chain.proceed();
+    }
+});
+```
+
+### 旧版 Xposed 脚本兼容范围
+
+兼容的 BeanShell 脚本可以继续使用 `de.robv.android.xposed` 包中的 `XposedBridge`、`XposedHelpers`、`XC_MethodHook` 和 `XC_MethodReplacement`。四个简名和对应的 `XposedBridgeClass`、`XposedHelpersClass`、`XC_MethodHookClass`、`XC_MethodReplacementClass` 已注入。兼容在当前解释器内生效，覆盖主脚本、`loadJava`、`eval` 和同一解释器执行的脚本快照。插件源文件保留原文。依赖旧框架二进制链接的 DEX、JAR、原生库或通过 `Class.forName` 查找旧框架的代码仍需适配。
+
+- `XposedBridge` 支持 `hookMethod`、`hookAllMethods`、`hookAllConstructors`、`unhookMethod`、`invokeOriginalMethod`、`deoptimizeMethod` 和 `log`。注册返回 `XC_MethodHook.Unhook` 或其集合，单个句柄支持 `getHookedMethod()`、`getCallback()` 和 `unhook()`。
+- `XC_MethodHook` 支持带可选优先级的匿名回调、`beforeHookedMethod` 和 `afterHookedMethod`。`MethodHookParam` 与 `XC_MethodHook.MethodHookParam` 映射到模块回调参数，可直接强转。前后置共用一次调用的附加数据。`XC_MethodReplacement` 支持匿名 `replaceHookedMethod`、`returnConstant` 和 `DO_NOTHING`。
+- `XposedHelpers` 支持 `findClass`、`findMethodExact`、`findConstructorExact`、`findField` 及相应的 `IfExists` 形式，支持 `findAndHookMethod`、`findAndHookConstructor`、`callMethod`、`callStaticMethod` 和 `newInstance`。字段读写支持实例和静态的对象字段与八种基本类型，例如 `getObjectField`、`setIntField` 和 `getStaticBooleanField`。
 
 ## DexKit
 

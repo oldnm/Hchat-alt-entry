@@ -35,7 +35,7 @@ import io.github.libxposed.api.XposedInterface.HookHandle;
 import h.Hchat.dexkit.SettingsDexFinder;
 import h.Hchat.hooks.core.HookRegistry;
 import h.Hchat.hooks.items.quickread.QuickMarkReadRuntime;
-import h.Hchat.hooks.items.quickterminate.QuickTerminateRuntime;
+import h.Hchat.hooks.items.quickrestart.QuickRestartRuntime;
 import h.Hchat.hooks.items.settings.SettingsEntrySettings;
 import h.Hchat.ui.SettingsUI;
 import h.Hchat.utils.KavaReflector;
@@ -66,8 +66,8 @@ public class SettingsInjector {
     private static final int HCHAT_PLUS_LONG_PRESS_TAG = -1212373074;
     private static final int QUICK_READ_PLUS_MENU_ID = -1212373073;
     private static final String QUICK_READ_PLUS_MENU_TITLE = "全部已读";
-    private static final int QUICK_TERMINATE_PLUS_MENU_ID = -1212373072;
-    private static final String QUICK_TERMINATE_PLUS_MENU_TITLE = "快捷终止";
+    private static final int QUICK_RESTART_PLUS_MENU_ID = -1212373072;
+    private static final String QUICK_RESTART_PLUS_MENU_TITLE = "快捷重启";
     private static final int PLUGIN_AGENT_PLUS_MENU_ID = -1212373071;
     private static final String PLUGIN_AGENT_PLUS_MENU_TITLE = "插件 Agent";
 
@@ -118,8 +118,8 @@ public class SettingsInjector {
         return QuickMarkReadRuntime.isPlusMenuEnabled(hostContext);
     }
 
-    private boolean isQuickTerminatePlusMenuEnabled() {
-        return QuickTerminateRuntime.isEnabled(hostContext);
+    private boolean isQuickRestartPlusMenuEnabled() {
+        return QuickRestartRuntime.isEnabled(hostContext);
     }
 
     private boolean isPluginAgentPlusMenuEnabled() {
@@ -130,7 +130,7 @@ public class SettingsInjector {
         return isPlusMenuEnabled()
                 || isPluginAgentPlusMenuEnabled()
                 || isQuickReadPlusMenuEnabled()
-                || isQuickTerminatePlusMenuEnabled();
+                || isQuickRestartPlusMenuEnabled();
     }
 
     private boolean isPlusLongPressEnabled() {
@@ -854,8 +854,11 @@ public class SettingsInjector {
 
                         param.setResult(null);
                         dismissPlusMenu(param.thisObject);
-                        if (itemId == QUICK_TERMINATE_PLUS_MENU_ID) {
-                            QuickTerminateRuntime.terminateCurrentProcess();
+                        if (itemId == QUICK_RESTART_PLUS_MENU_ID) {
+                            Context source = param.args[1] instanceof View
+                                    ? ((View) param.args[1]).getContext()
+                                    : hostContext;
+                            QuickRestartRuntime.restart(source);
                             return;
                         }
 
@@ -892,11 +895,11 @@ public class SettingsInjector {
         if (!isQuickReadPlusMenuEnabled()) {
             changed |= removePlusMenuItem(items, QUICK_READ_PLUS_MENU_ID, QUICK_READ_PLUS_MENU_TITLE);
         }
-        if (!isQuickTerminatePlusMenuEnabled()) {
+        if (!isQuickRestartPlusMenuEnabled()) {
             changed |= removePlusMenuItem(
                     items,
-                    QUICK_TERMINATE_PLUS_MENU_ID,
-                    QUICK_TERMINATE_PLUS_MENU_TITLE);
+                    QUICK_RESTART_PLUS_MENU_ID,
+                    QUICK_RESTART_PLUS_MENU_TITLE);
         }
         if (!isPluginAgentPlusMenuEnabled()) {
             changed |= removePlusMenuItem(
@@ -913,8 +916,8 @@ public class SettingsInjector {
                 && containsPlusMenuItem(items, PLUGIN_AGENT_PLUS_MENU_ID, PLUGIN_AGENT_PLUS_MENU_TITLE)
                 && containsPlusMenuItem(
                         items,
-                        QUICK_TERMINATE_PLUS_MENU_ID,
-                        QUICK_TERMINATE_PLUS_MENU_TITLE)) {
+                        QUICK_RESTART_PLUS_MENU_ID,
+                        QUICK_RESTART_PLUS_MENU_TITLE)) {
             ensurePlusMenuAdapterViewHook(adapter);
             if (adapter != null) {
                 adapter.notifyDataSetChanged();
@@ -954,17 +957,17 @@ public class SettingsInjector {
                     QUICK_READ_PLUS_MENU_ID,
                     QUICK_READ_PLUS_MENU_TITLE);
         }
-        if (isQuickTerminatePlusMenuEnabled()
+        if (isQuickRestartPlusMenuEnabled()
                 && !containsPlusMenuItem(
                         items,
-                        QUICK_TERMINATE_PLUS_MENU_ID,
-                        QUICK_TERMINATE_PLUS_MENU_TITLE)) {
+                        QUICK_RESTART_PLUS_MENU_ID,
+                        QUICK_RESTART_PLUS_MENU_TITLE)) {
             changed |= appendPlusMenuItem(
                     items,
                     sampleWrapper.getClass(),
                     sampleItem,
-                    QUICK_TERMINATE_PLUS_MENU_ID,
-                    QUICK_TERMINATE_PLUS_MENU_TITLE);
+                    QUICK_RESTART_PLUS_MENU_ID,
+                    QUICK_RESTART_PLUS_MENU_TITLE);
         }
         if (changed && adapter != null) {
             adapter.notifyDataSetChanged();
@@ -1071,9 +1074,9 @@ public class SettingsInjector {
         }
         if (isPlusMenuWrapper(
                 wrapper,
-                QUICK_TERMINATE_PLUS_MENU_ID,
-                QUICK_TERMINATE_PLUS_MENU_TITLE)) {
-            return QUICK_TERMINATE_PLUS_MENU_ID;
+                QUICK_RESTART_PLUS_MENU_ID,
+                QUICK_RESTART_PLUS_MENU_TITLE)) {
+            return QUICK_RESTART_PLUS_MENU_ID;
         }
         if (isPlusMenuWrapper(
                 wrapper,
@@ -1350,14 +1353,14 @@ public class SettingsInjector {
     }
 
     private void applyPlusMenuIcon(View rowView, int itemId) {
-        if (itemId == QUICK_TERMINATE_PLUS_MENU_ID) {
-            applyQuickTerminatePowerIcon(rowView);
+        if (itemId == QUICK_RESTART_PLUS_MENU_ID) {
+            applyQuickRestartIcon(rowView);
         } else {
             applyHchatPlusMenuIcon(rowView);
         }
     }
 
-    private void applyQuickTerminatePowerIcon(View rowView) {
+    private void applyQuickRestartIcon(View rowView) {
         ImageView imageView = findFirstImageView(rowView);
         if (imageView == null) return;
         Drawable icon = rowView.getContext().getDrawable(android.R.drawable.ic_lock_power_off);

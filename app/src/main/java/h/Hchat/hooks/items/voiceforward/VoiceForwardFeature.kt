@@ -29,12 +29,12 @@ import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.hooks.core.HookRegistry
 import h.Hchat.hooks.items.messageforward.MessageForwardSettings
 import h.Hchat.hooks.items.selectedmessages.ForwardSendPolicy
+import h.Hchat.media.VoiceMerger
 import h.Hchat.preferences.HchatStorage
 import h.Hchat.ui.miuix.VoiceForwardMiuixDialog
 import h.Hchat.ui.miuix.pickerDisplayName
 import h.Hchat.utils.KavaReflector
 import h.Hchat.utils.WeChatIdRules
-import me.yun.silk.AacCodec
 import me.yun.silk.SilkCodec
 import org.luckypray.dexkit.query.FindMethod
 import org.luckypray.dexkit.query.matchers.MethodMatcher
@@ -49,6 +49,7 @@ import java.util.Collections
 import java.util.Date
 import java.util.Locale
 import java.util.WeakHashMap
+import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -867,9 +868,11 @@ private class VoiceForwardHooker(
         )
         Thread({
             val merged = runCatching {
-                mergeVoiceSources(sources, saveOutput)
+                mergeVoiceSources(sources, saveOutput) {
+                    if (cancelled.get()) throw CancellationException("已取消合并语音")
+                }
             }.onFailure {
-                logger("合并语音失败", it)
+                if (it !is CancellationException) logger("合并语音失败", it)
             }.getOrNull()
             Handler(Looper.getMainLooper()).post {
                 if (cancelled.get()) {
@@ -1299,42 +1302,19 @@ private class VoiceForwardHooker(
     }
 
     private fun openVfsInputStream(path: String): InputStream? {
-        if (path.isBlank()) return null
-        for (className in arrayOf("com.tencent.mm.vfs.w6", "com.tencent.mm.vfs.p6")) {
-            val clazz = KavaReflector.loadClass(className, context.hostClassLoader()) ?: continue
-            for (methodName in arrayOf("E", "F")) {
-                val method = KavaReflector.findMethod(clazz, methodName, String::class.java) ?: continue
-                val stream = KavaReflector.invoke(method, null, path) as? InputStream
-                if (stream != null) return stream
-            }
-            for (method in KavaReflector.declaredMethods(clazz)) {
-                if (!Modifier.isStatic(method.modifiers)) continue
-                if (method.returnType != InputStream::class.java) continue
-                val types = method.parameterTypes
-                if (types.size != 1 || types[0] != String::class.java) continue
-                val stream = KavaReflector.invoke(method, null, path) as? InputStream
-                if (stream != null) return stream
-            }
-        }
-        return null
+        return h.Hchat.hooks.api.media.WeChatVfsHelper.openRead(
+            context.dexFinder(),
+            context.hostClassLoader(),
+            path
+        )
     }
 
     private fun vfsPathExists(path: String, vararg methodNames: String): Boolean {
-        for (className in arrayOf("com.tencent.mm.vfs.w6", "com.tencent.mm.vfs.p6")) {
-            val clazz = KavaReflector.loadClass(className, context.hostClassLoader()) ?: continue
-            for (method in KavaReflector.declaredMethods(clazz)) {
-                if (method.name !in methodNames) continue
-                if (!Modifier.isStatic(method.modifiers)) continue
-                val types = method.parameterTypes
-                if (types.size != 1 || types[0] != String::class.java) continue
-                val value = KavaReflector.invoke(method, null, path)
-                when (value) {
-                    true -> return true
-                    is Number -> if (value.toLong() > 0L) return true
-                }
-            }
-        }
-        return false
+        return h.Hchat.hooks.api.media.WeChatVfsHelper.fileExists(
+            context.dexFinder(),
+            context.hostClassLoader(),
+            path
+        )
     }
 
     private fun scanFavoriteVoicePath(source: Any): String? {
@@ -1875,44 +1855,21 @@ private class VoiceForwardHooker(
         }
     }
 
-    private fun mergeVoiceSources(sources: List<VoiceSource>, saveOutput: Boolean): VoiceSource? {
+    private fun mergeVoiceSources(
+        sources: List<VoiceSource>,
+        saveOutput: Boolean,
+        checkActive: () -> Unit
+    ): VoiceSource? {
         if (sources.size < 2) return null
         val cacheRoot = File(hchatMediaRoot(), "Cache")
         if (!cacheRoot.isDirectory && !cacheRoot.mkdirs()) return null
-        val target = if (saveOutput) {
-            buildMergedSaveFile() ?: return null
-        } else {
-            File(cacheRoot, "Hchat_merged_voice_${System.currentTimeMillis()}.silk")
-        }
-        val workDir = File(cacheRoot, "voice_merge_${System.currentTimeMillis()}_${Thread.currentThread().id}")
-        if (!workDir.mkdirs()) {
-            target.delete()
-            return null
-        }
+        val mergedSilk = File.createTempFile("Hchat_merged_voice_", ".silk", cacheRoot)
+        var target = mergedSilk
         var keepTarget = false
         try {
-            val mergedPcm = File(workDir, "merged.pcm")
-            sources.forEachIndexed { index, source ->
-                val pcm = File(workDir, "part_$index.pcm")
-                if (!decodeVoiceToPcm(File(source.path), pcm, workDir)) {
-                    throw IllegalStateException("第 ${index + 1} 条语音解码失败")
-                }
-                if (!appendFile(pcm, mergedPcm)) {
-                    throw IllegalStateException("第 ${index + 1} 条语音拼接失败")
-                }
-            }
-            val mergedSilk = File(workDir, "merged.silk")
-            val silkCode = silkCodec.pcmToSilk(
-                mergedPcm.absolutePath,
-                mergedSilk.absolutePath,
-                SAVE_MP3_HZ,
-                SAVE_MP3_HZ,
-                1
-            )
-            if (silkCode != 0 || !mergedSilk.isFile || mergedSilk.length() <= 0L) {
-                throw IllegalStateException("PCM 转 Silk 失败: $silkCode")
-            }
+            VoiceMerger.merge(sources.map { File(it.path) }, mergedSilk, 0, checkActive)
             if (saveOutput) {
+                target = buildMergedSaveFile() ?: return null
                 val mp3Code = silkCodec.silkToMp3(
                     mergedSilk.absolutePath,
                     target.absolutePath,
@@ -1921,65 +1878,28 @@ private class VoiceForwardHooker(
                 if (mp3Code != 0 || !target.isFile || target.length() <= 0L) {
                     throw IllegalStateException("Silk 转 MP3 失败: $mp3Code")
                 }
-            } else if (!copyFile(mergedSilk, target) || !target.isFile || target.length() <= 0L) {
-                throw IllegalStateException("保存合并语音缓存失败")
             }
-            keepTarget = true
             val detectedDuration = runCatching { silkCodec.getDuration(mergedSilk.absolutePath) }
                 .getOrDefault(0L)
             val sourceDuration = sources.sumOf { it.durationMillis.toLong().coerceAtLeast(1L) }
             val duration = (if (detectedDuration > 0L) detectedDuration else sourceDuration)
                 .coerceIn(1L, Int.MAX_VALUE.toLong())
                 .toInt()
+            checkActive()
+            keepTarget = true
             return VoiceSource(target.absolutePath, duration, deleteAfterUse = !saveOutput)
         } finally {
-            workDir.deleteRecursively()
+            if (target != mergedSilk) mergedSilk.delete()
             if (!keepTarget) target.delete()
         }
-    }
-
-    private fun decodeVoiceToPcm(source: File, target: File, workDir: File): Boolean {
-        if (!source.isFile) return false
-        val fileType = runCatching { silkCodec.getFileType(source.absolutePath) }.getOrDefault(0)
-        val code = if (fileType == FILE_TYPE_SILK) {
-            silkCodec.silkToPcm(source.absolutePath, target.absolutePath, SAVE_MP3_HZ)
-        } else {
-            val normalizedSilk = File(workDir, "${target.nameWithoutExtension}.silk")
-            val normalizeCode = AacCodec.autoToSilkCompat(
-                source.absolutePath,
-                normalizedSilk.absolutePath,
-                silkCodec,
-                SAVE_MP3_HZ
-            )
-            if (normalizeCode != 0) normalizeCode
-            else silkCodec.silkToPcm(normalizedSilk.absolutePath, target.absolutePath, SAVE_MP3_HZ)
-        }
-        return code == 0 && target.isFile && target.length() > 0L
     }
 
     private fun buildMergedSaveFile(): File? {
         val dir = File(hchatMediaRoot(), "Voice")
         if (!dir.isDirectory && !dir.mkdirs()) return null
         val time = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
-        return File(dir, "Hchat_merged_voice_$time.mp3")
-    }
-
-    private fun appendFile(source: File, target: File): Boolean {
-        if (!source.isFile) return false
-        return runCatching {
-            target.parentFile?.takeIf { !it.isDirectory }?.mkdirs()
-            FileInputStream(source).use { input ->
-                FileOutputStream(target, true).use { output ->
-                    val buffer = ByteArray(16 * 1024)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        output.write(buffer, 0, read)
-                    }
-                }
-            }
-            true
-        }.getOrDefault(false)
+        val target = File(dir, "Hchat_merged_voice_$time.mp3")
+        return if (target.createNewFile()) target else File.createTempFile("Hchat_merged_voice_${time}_", ".mp3", dir)
     }
 
     private fun isMp3(source: File): Boolean {
@@ -2112,7 +2032,6 @@ private class VoiceForwardHooker(
         private const val MENU_FORWARD_TITLE = "转发[H]"
         private const val MENU_SAVE_TITLE = "保存[H]"
         private const val SAVE_MP3_HZ = 24000
-        private const val FILE_TYPE_SILK = 1
         private const val FAVORITE_VOICE_TYPE = 3
     }
 }

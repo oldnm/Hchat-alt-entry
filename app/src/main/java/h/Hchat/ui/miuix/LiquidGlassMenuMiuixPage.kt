@@ -7,8 +7,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -23,7 +21,6 @@ import h.Hchat.hooks.items.liquidglassmenu.LiquidGlassMenuSettings
 import h.Hchat.ui.FeatureSettingsProvider
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Slider
-import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -46,7 +43,7 @@ internal fun LiquidGlassMenuMiuixPage(
     var cornerRadius by remember { mutableIntStateOf(initial.cornerRadius) }
     var adaptiveLightMode by remember { mutableStateOf(initial.adaptiveLightMode) }
 
-    val listState = rememberLazyListState()
+    val tabs = rememberSettingsTabs("基础设置", "玻璃效果")
     val scrollBehavior = MiuixScrollBehavior()
 
     PageScaffold(
@@ -55,18 +52,18 @@ internal fun LiquidGlassMenuMiuixPage(
         scrollBehavior = scrollBehavior,
         bottomBar = { BottomActionBar("返回", onBack) }
     ) { padding ->
-        LazyColumn(
+        SettingsTabColumn(
+            tabs = tabs,
+            showTabs = enabled,
             modifier = Modifier
                 .fillMaxSize()
                 .nestedScroll(scrollBehavior.nestedScrollConnection),
-            state = listState,
             contentPadding = PaddingValues(
                 top = padding.calculateTopPadding() + 8.dp,
                 bottom = padding.calculateBottomPadding() + 84.dp
             )
         ) {
-            item { SmallTitle(text = "基础设置") }
-            item {
+            if (!enabled || tabs.selectedIndex == 0) item {
                 SettingsCard {
                     SwitchRow(
                         checked = enabled,
@@ -92,8 +89,7 @@ internal fun LiquidGlassMenuMiuixPage(
                 }
             }
 
-            if (enabled) {
-                item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "玻璃效果") }
+            if (enabled && tabs.selectedIndex == 1) {
                 item {
                     SettingsCard {
                         SwitchRow(

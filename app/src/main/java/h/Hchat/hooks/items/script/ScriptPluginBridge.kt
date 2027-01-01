@@ -2,6 +2,7 @@ package h.Hchat.hooks.items.script
 
 import h.Hchat.hooks.core.MethodHook
 import h.Hchat.utils.HLog
+import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedInterface.HookHandle
 import android.app.Activity
 import android.content.Context
@@ -11,7 +12,6 @@ import android.os.Looper
 import android.view.View
 import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.core.FeatureContext
-import h.Hchat.hooks.core.HookRegistry
 import h.Hchat.preferences.HchatStorage
 import h.Hchat.ui.miuix.VoiceForwardMiuixDialog
 import h.Hchat.ui.miuix.ScriptFloatingGlassBarHost
@@ -45,7 +45,7 @@ class ScriptPluginBridge internal constructor(
     val dexKit: ScriptDexKitBridge? = null
 ) {
     val apis: Class<WeChatApis> = WeChatApis::class.java
-    private val pluginHooks = ConcurrentHashMap<String, CopyOnWriteArrayList<HookHandle>>()
+    private val pluginHooks = ConcurrentHashMap<String, ScriptHooks>()
     private val pluginFloatingBars = ConcurrentHashMap<String, CopyOnWriteArrayList<ScriptFloatingGlassBarHandle>>()
     private val pluginDialogCallbacks = ConcurrentHashMap<String, MutableSet<DialogCallbackGate<*>>>()
     private val configLock = Any()
@@ -521,83 +521,40 @@ class ScriptPluginBridge internal constructor(
         KavaReflector.writeField(field, receiverFor(instance, field), value)
     }
 
-    fun hookBefore(
-        member: Member,
-        callback: Consumer<MethodHook.MethodHookParam>
-    ): HookHandle = hookBefore(null, member, callback)
+    internal fun hooks(pluginId: String?): ScriptHooks =
+        pluginHooks.computeIfAbsent(pluginId.orEmpty()) { ScriptHooks() }
 
-    fun hookBefore(
-        pluginId: String?,
-        member: Member,
-        callback: Consumer<MethodHook.MethodHookParam>
-    ): HookHandle {
-        val unhook = HookRegistry.get().hook(member, object : MethodHook() {
-            override fun beforeHookedMethod(param: MethodHookParam) {
-                callback.accept(param)
-            }
-        })
-        rememberHook(pluginId, unhook)
-        return unhook
-    }
+    fun hookBefore(member: Member, callback: Consumer<MethodHook.MethodHookParam>): HookHandle =
+        hookBefore(null, member, callback)
 
-    fun hookAfter(
-        member: Member,
-        callback: Consumer<MethodHook.MethodHookParam>
-    ): HookHandle = hookAfter(null, member, callback)
+    fun hookBefore(pluginId: String?, member: Member, callback: Consumer<MethodHook.MethodHookParam>): HookHandle =
+        hooks(pluginId).hookBefore(member, XposedInterface.PRIORITY_DEFAULT, callback)
 
-    fun hookAfter(
-        pluginId: String?,
-        member: Member,
-        callback: Consumer<MethodHook.MethodHookParam>
-    ): HookHandle {
-        val unhook = HookRegistry.get().hook(member, object : MethodHook() {
-            override fun afterHookedMethod(param: MethodHookParam) {
-                callback.accept(param)
-            }
-        })
-        rememberHook(pluginId, unhook)
-        return unhook
-    }
+    fun hookAfter(member: Member, callback: Consumer<MethodHook.MethodHookParam>): HookHandle =
+        hookAfter(null, member, callback)
 
-    fun hookReplace(
-        member: Member,
-        callback: Function<MethodHook.MethodHookParam, Any?>
-    ): HookHandle = hookReplace(null, member, callback)
+    fun hookAfter(pluginId: String?, member: Member, callback: Consumer<MethodHook.MethodHookParam>): HookHandle =
+        hooks(pluginId).hookAfter(member, XposedInterface.PRIORITY_DEFAULT, callback)
 
-    fun hookReplace(
-        pluginId: String?,
-        member: Member,
-        callback: Function<MethodHook.MethodHookParam, Any?>
-    ): HookHandle {
-        val unhook = HookRegistry.get().hook(member, object : MethodHook() {
-            override fun beforeHookedMethod(param: MethodHookParam) {
-                param.result = callback.apply(param)
-            }
-        })
-        rememberHook(pluginId, unhook)
-        return unhook
-    }
+    fun hookReplace(member: Member, callback: Function<MethodHook.MethodHookParam, Any?>): HookHandle =
+        hookReplace(null, member, callback)
+
+    fun hookReplace(pluginId: String?, member: Member, callback: Function<MethodHook.MethodHookParam, Any?>): HookHandle =
+        hooks(pluginId).hookReplace(member, XposedInterface.PRIORITY_DEFAULT, callback)
 
     fun unhook(unhook: HookHandle?) {
-        HookRegistry.get().unhook(unhook)
-        if (unhook != null) {
-            pluginHooks.values.forEach { it.remove(unhook) }
-        }
+        if (unhook != null) pluginHooks.values.forEach { it.unhook(unhook) }
     }
 
-    fun unhook(pluginId: String?, unhook: HookHandle?) {
-        if (pluginId != null && unhook != null) {
-            pluginHooks[pluginId]?.remove(unhook)
-        }
-        unhook(unhook)
-    }
+    fun unhook(pluginId: String?, unhook: HookHandle?) = unhook(pluginId, unhook as Any?)
 
     fun unhook(pluginId: String?, handle: Any?) {
-        unhook(pluginId, handle as? HookHandle)
+        pluginHooks[pluginId.orEmpty()]?.unhook(handle)
     }
 
     fun unhookPlugin(pluginId: String?) {
         if (pluginId.isNullOrBlank()) return
+        pluginHooks.remove(pluginId)?.close()
         pluginDialogCallbacks.remove(pluginId)?.let { callbacks ->
             synchronized(callbacks) { callbacks.forEach { it.clear() } }
         }
@@ -614,16 +571,6 @@ class ScriptPluginBridge internal constructor(
                 h.Hchat.utils.HLog.e("[Hchat:Script] 恢复插件悬浮栏失败: $pluginId", it)
             }
         }
-        for (hook in pluginHooks.remove(pluginId).orEmpty()) {
-            runCatching { HookRegistry.get().unhook(hook) }.onFailure {
-                h.Hchat.utils.HLog.e("[Hchat:Script] 解除插件 Hook 失败: $pluginId", it)
-            }
-        }
-    }
-
-    private fun rememberHook(pluginId: String?, unhook: HookHandle?) {
-        if (pluginId.isNullOrBlank() || unhook == null) return
-        pluginHooks.getOrPut(pluginId) { CopyOnWriteArrayList() }.add(unhook)
     }
 
     private fun targetClass(instance: Any?): Class<*>? {

@@ -6,8 +6,7 @@ import android.content.res.Configuration
 import h.Hchat.hooks.api.message.WeChatMessageApi
 import h.Hchat.hooks.items.conversationtabs.ConversationTabsRuntime
 import h.Hchat.hooks.items.customfriendavatar.CustomFriendAvatarStore
-import h.Hchat.hooks.items.customnotify.CustomNotificationRuntime
-import h.Hchat.hooks.items.keywordnotify.KeywordNotificationRuntime
+import h.Hchat.hooks.items.notification.NotificationAvatarLoader
 import h.Hchat.hooks.items.quicktoolbar.QuickToolbarNativeBridge
 import h.Hchat.ui.miuix.AvatarMemoryCache
 import h.Hchat.ui.miuix.liquid.ChatWallpaperBlurCache
@@ -60,8 +59,7 @@ internal object HchatMemoryTrimmer {
         runCatching { ChatWallpaperBlurCache.clear() }
         runCatching { LiquidGlassDrawable.clearSharedShader() }
         runCatching { h.Hchat.ui.miuix.liquid.SharedChatBackdropHub.pruneStale() }
-        runCatching { CustomNotificationRuntime.clearAvatarCache() }
-        runCatching { KeywordNotificationRuntime.clearAvatarCache() }
+        runCatching { NotificationAvatarLoader.clear() }
         runCatching { CustomFriendAvatarStore.clearCache() }
         runCatching { ConversationTabsRuntime.clearBitmapCache() }
         runCatching { QuickToolbarNativeBridge.clearIconCache() }

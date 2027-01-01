@@ -206,7 +206,7 @@ private class FloatingChatTopBarRuntime(
                     override fun afterHookedMethod(param: MethodHookParam) {
                         val footer = param.thisObject as? View ?: return
                         if (!chatFooterClass.isInstance(footer)) return
-                        onFooterObserved(footer)
+                        onFooterObserved(footer, deferApply = true)
                     }
                 })
             )
@@ -311,7 +311,7 @@ private class FloatingChatTopBarRuntime(
         walk(decor)
     }
 
-    private fun onFooterObserved(footer: View, talker: String? = null) {
+    private fun onFooterObserved(footer: View, talker: String? = null, deferApply: Boolean = false) {
         if (!active) return
         if (talker == null) {
             footerTalkers.putIfAbsent(footer, null)
@@ -329,7 +329,7 @@ private class FloatingChatTopBarRuntime(
                 }
             }
         }
-        if (Looper.myLooper() == Looper.getMainLooper()) {
+        if (!deferApply && Looper.myLooper() == Looper.getMainLooper()) {
             runOnMain()
         } else {
             mainHandler.post(runOnMain)
@@ -376,8 +376,12 @@ private class FloatingChatTopBarRuntime(
         footerTalkers.remove(footer)
         val listener = synchronized(detachListeners) { detachListeners.remove(footer) }
         if (listener != null) footer.removeOnAttachStateChangeListener(listener)
-        val controller = synchronized(controllers) { controllers.remove(footer) }
-        controller?.destroy()
+        val controller = synchronized(controllers) { controllers.remove(footer) } ?: return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            controller.destroy(deferViewRemoval = true)
+        } else {
+            mainHandler.post { controller.destroy(deferViewRemoval = false) }
+        }
     }
 
     private fun isViewOwnedByActivity(view: View, activity: Activity): Boolean {

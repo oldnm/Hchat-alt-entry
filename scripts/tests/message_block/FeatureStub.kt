@@ -24,5 +24,9 @@ object DexInstallScheduler {
 }
 object HookRegistry {
     fun get(): HookRegistry = this
-    fun hook(method: Method, callback: MethodHook) {}
+    interface Chain {
+        val args: List<Any?>
+        fun proceed(): Any?
+    }
+    fun intercept(method: Method, id: String, priority: Int, callback: (Chain) -> Any?) {}
 }

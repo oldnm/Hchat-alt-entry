@@ -136,10 +136,10 @@ object ScriptPluginAgentValidator {
         Regex("System\\.load(?:Library)?|\\bloadSo\\s*\\(") to "包含Native库加载代码，保存前请确认来源和用途",
         Regex(
             "java\\.lang\\.reflect|io\\.github\\.libxposed\\.api|XposedInterface|\\bMethodHook|\\bHookHandle\\b|KavaReflector|" +
-                "hookBefore|hookAfter|hookReplace|\\bunhook\\s*\\("
+                "hookBefore|hookAfter|hookReplace|hookIntercept|hookAllMethods|hookAllConstructors|invokeOrigin|deoptimize|\\bunhook\\s*\\("
         ) to "包含反射或 Hook 代码，保存前请确认来源、用途和影响范围",
         Regex("de\\.robv\\.android\\.xposed|XposedBridge|XposedHelpers|XC_MethodHook|XC_MethodReplacement") to
-            "包含不兼容的旧版 Xposed 引用，保存前请确认来源和用途，并改用脚本的 Hook 或反射接口",
+            "包含旧版 Xposed 引用，请核对脚本兼容范围和 Hook 目标。新代码优先使用 Hchat 全局函数",
         Regex("\\.delete\\s*\\(") to "包含删除文件的代码，保存前请确认来源和用途",
         Regex("OkHttpClient|new\\s+URL\\s*\\(|Socket|https?://|\\b(?:get|post|download)\\s*\\(\\s*\"https?://") to "包含网络访问代码，保存前请确认请求目标和数据范围"
     )

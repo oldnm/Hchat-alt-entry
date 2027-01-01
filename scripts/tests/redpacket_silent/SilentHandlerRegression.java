@@ -2,7 +2,7 @@ package h.Hchat.hooks.items.payment.grab;
 
 import h.Hchat.dexkit.DexFinder;
 import h.Hchat.hooks.api.core.WeChatApis;
-import h.Hchat.hooks.api.net.WeChatNetworkDispatcher;
+import h.Hchat.hooks.api.net.WeChatNetworkApi;
 import h.Hchat.hooks.api.runtime.WeChatTaskApi;
 import h.Hchat.hooks.core.HookRegistry;
 import h.Hchat.hooks.items.payment.core.RedPacketSettings;
@@ -158,6 +158,8 @@ public final class SilentHandlerRegression {
         Fixture f = new Fixture();
         f.network.results.add(false);
         ReceiveRequest rejected = f.start("retry");
+        check(f.logs.stream().anyMatch(line -> line.contains("收红包入队失败") && line.contains("次数=1/3")
+                && !line.contains("retry")), "failed receive shows its attempt without a packet identifier");
         f.fire(rejected, timing("rejected"));
         equal(0, f.opens("retry").size(), "rejected request has no callback ownership");
         f.tasks.advanceBy(899);
@@ -572,7 +574,7 @@ public final class SilentHandlerRegression {
         final DexFinder dex = new DexFinder();
         final RedPacketState state = new RedPacketState();
         final RedPacketSettings settings = new RedPacketSettings();
-        final WeChatNetworkDispatcher network = new WeChatNetworkDispatcher();
+        final WeChatNetworkApi network = new WeChatNetworkApi();
         final WeChatTaskApi tasks = new WeChatTaskApi();
         final List<Notice> notices = new CopyOnWriteArrayList<>();
         final List<Failure> failed = new CopyOnWriteArrayList<>();

@@ -16,6 +16,7 @@ import h.Hchat.hooks.core.HookRegistry;
 import h.Hchat.hooks.items.fakelocation.FakeLocationFeature;
 import h.Hchat.hooks.items.custombottombar.CustomBottomBarFeature;
 import h.Hchat.hooks.items.conversationtabs.ConversationTabsFeature;
+import h.Hchat.hooks.items.hchatextra.SkipWebRiskHooker;
 import h.Hchat.hooks.items.hotupdate.DisableHotUpdateFeature;
 import h.Hchat.hooks.items.miniprogrambaselib.FakeMiniProgramBaseLibFeature;
 import h.Hchat.hooks.items.miniprogramsplashad.SkipGlobalMiniProgramSplashAdsFeature;
@@ -49,11 +50,11 @@ import io.github.libxposed.api.XposedModule;
  *
  * 启动流程：
  * 1. onPackageReady → 过滤目标包 + 目标进程
- * 2. 小程序子进程安装必要的缓存 Hook 和显式声明的小程序脚本插件
+ * 2. 小程序子进程与 WebView 工具子进程安装必要的跨进程缓存 Hook（小程序进程另加载显式声明的脚本插件）
  * 3. 主进程在 Tinker attach 后优先安装自定义底栏 Hook
  * 4. Application.onCreate 后异步初始化完整模块
  *
- * 进程过滤：普通功能只在微信主进程加载；:appbrand* 使用独立的轻量运行时。
+ * 进程过滤：普通功能只在微信主进程加载；:appbrand* 与 :tools* 使用轻量跨进程缓存 Hook。
  */
 public class ModuleEntry extends XposedModule {
     private static final String TAG = "[Hchat:Entry]";
@@ -97,7 +98,9 @@ public class ModuleEntry extends XposedModule {
     public boolean onHotReloading(HotReloadingParam param) {
         Application app = reloadApplication;
         if (app == null) {
-            if (processName != null && (processName.equals(WECHAT_PKG) || processName.contains(":appbrand"))) {
+            if (processName != null && (processName.equals(WECHAT_PKG)
+                    || processName.contains(":appbrand")
+                    || processName.contains(":tools"))) {
                 HLog.i(TAG + " 当前进程尚未初始化完成，请稍后重试或重启: " + processName);
             }
             return false;
@@ -126,6 +129,9 @@ public class ModuleEntry extends XposedModule {
                     closeDexKitBridges();
                     eventBus.clearAll();
                     uiRegistry.clear();
+                } else {
+                    DexInstallScheduler.INSTANCE.cancelAll();
+                    SkipWebRiskHooker.clearRuntimeCaches();
                 }
                 String apkPath = reloadApkPath != null ? reloadApkPath : app.getApplicationInfo().sourceDir;
                 try {
@@ -178,7 +184,9 @@ public class ModuleEntry extends XposedModule {
         }
         if (!(state instanceof Application app)
                 || !isWeChatPackage(app.getPackageName())
-                || !(app.getPackageName().equals(processName) || isAppBrandProcess(app.getPackageName()))
+                || !(app.getPackageName().equals(processName)
+                    || isAppBrandProcess(app.getPackageName())
+                    || isWebViewToolsProcess(app.getPackageName()))
                 || !Process.is64Bit() || app.getClassLoader() == null) {
             throw new IllegalStateException("热重载缺少有效的宿主，请重启进程: " + processName);
         }
@@ -188,6 +196,9 @@ public class ModuleEntry extends XposedModule {
         reloadApkPath = apkPath;
         reloadClassLoader = hostClassLoader;
         if (!main) {
+            if (isWebViewToolsProcess(app.getPackageName())) {
+                return initializeWebViewToolsProcess(app, hostClassLoader);
+            }
             return initializeAppBrandProcess(app, hostClassLoader);
         }
         if (TermsGate.INSTANCE.isAccepted(app)) {
@@ -224,8 +235,9 @@ public class ModuleEntry extends XposedModule {
 
         boolean main = isMainProcess(ready);
         boolean appBrand = isAppBrandProcess(ready.getPackageName());
+        boolean webViewTools = isWebViewToolsProcess(ready.getPackageName());
         reloadApkPath = ready.getApplicationInfo().sourceDir;
-        if (main || appBrand) prepareHotReload();
+        if (main || appBrand || webViewTools) prepareHotReload();
 
         installHotUpdateEarlyHook(ready);
         installTabletEarlyHook(ready);
@@ -233,6 +245,8 @@ public class ModuleEntry extends XposedModule {
         if (!main) {
             if (appBrand) {
                 installAppBrandProcessHook(ready);
+            } else if (webViewTools) {
+                installWebViewToolsProcessHook(ready);
             }
             return;
         }
@@ -301,11 +315,73 @@ public class ModuleEntry extends XposedModule {
         return process != null && packageName != null && process.startsWith(packageName + ":appbrand");
     }
 
+    private boolean isWebViewToolsProcess(String packageName) {
+        String process = processName;
+        return process != null && packageName != null && process.startsWith(packageName + ":tools");
+    }
+
     private Method tinkerAttachMethod(PackageReadyParam ready) {
         Class<?> owner = KavaReflector.loadClass(
                 "com.tencent.tinker.loader.app.TinkerApplication", ready.getClassLoader());
         return KavaReflector.findDeclaredMethod(owner, "onBaseContextAttached",
                 Context.class, long.class, long.class);
+    }
+
+    private void installWebViewToolsProcessHook(PackageReadyParam ready) {
+        try {
+            HookRegistry.get().intercept(
+                    tinkerAttachMethod(ready),
+                    "entry.tools.tinker_attach",
+                    chain -> {
+                        Object result = chain.proceed();
+                        Context context = (Context) chain.getArg(0);
+                        ClassLoader loader = resolveTinkerClassLoader(chain.getThisObject());
+                        if (loader == null) {
+                            loader = resolveHostClassLoader(context, ready);
+                        }
+                        installWebViewToolsProcessHook(context, loader);
+                        return result;
+                    }
+            );
+        } catch (Throwable e) {
+            HLog.e(TAG + " WebView工具进程早期入口安装失败: " + e.getMessage(), e);
+        }
+        try {
+            HookRegistry.get().intercept(
+                    KavaReflector.findDeclaredMethod(Application.class, "onCreate"),
+                    "entry.tools.app_create",
+                    chain -> {
+                        Object result = chain.proceed();
+                        Application app = (Application) chain.getThisObject();
+                        if (app != null && ready.getPackageName().equals(app.getPackageName())) {
+                            initializeWebViewToolsProcess(app, resolveHostClassLoader(app, ready));
+                        }
+                        return result;
+                    }
+            );
+        } catch (Throwable e) {
+            HLog.e(TAG + " WebView工具进程兜底入口安装失败: " + e.getMessage(), e);
+        }
+    }
+
+    private boolean initializeWebViewToolsProcess(Application app, ClassLoader loader) {
+        boolean restored = installWebViewToolsProcessHook(app, loader);
+        reloadClassLoader = loader;
+        reloadApplication = app;
+        return restored;
+    }
+
+    private boolean installWebViewToolsProcessHook(Context context, ClassLoader classLoader) {
+        if (!TermsGate.INSTANCE.isAccepted(context)) return true;
+        if (!SkipWebRiskHooker.installChildProcessHook(context, classLoader)) {
+            boolean enabled = SkipWebRiskHooker.isEnabledChildProcess(context);
+            if (enabled) {
+                HookRegistry.get().preventHotReload("跳过网页风险子进程任务已调度");
+            }
+            SkipWebRiskHooker.scheduleChildProcessHook(context, classLoader);
+            return !enabled;
+        }
+        return true;
     }
 
     private void installAppBrandProcessHook(PackageReadyParam ready) {
@@ -363,15 +439,22 @@ public class ModuleEntry extends XposedModule {
         complete &= registry.installForOwner(SkipMiniProgramVideoAdsFeature.ID,
                 () -> SkipMiniProgramVideoAdsFeature.isEnabled(context),
                 () -> SkipMiniProgramVideoAdsFeature.install(context, classLoader));
-        if (!registry.installForOwner(SkipGlobalMiniProgramSplashAdsFeature.ID,
-                () -> SkipGlobalMiniProgramSplashAdsFeature.isEnabled(context),
-                () -> SkipGlobalMiniProgramSplashAdsFeature.installCached(context, classLoader))) {
-            complete = false;
-            registry.preventHotReload("小程序开屏任务已调度");
-            SkipGlobalMiniProgramSplashAdsFeature.scheduleAppBrandProcessHook(context, classLoader);
+        if (!SkipGlobalMiniProgramSplashAdsFeature.installChildProcessHook(context, classLoader)) {
+            if (SkipGlobalMiniProgramSplashAdsFeature.isEnabledChildProcess(context)) {
+                complete = false;
+                registry.preventHotReload("小程序开屏任务已调度");
+                SkipGlobalMiniProgramSplashAdsFeature.scheduleAppBrandProcessHook(context, classLoader);
+            }
         }
         complete &= registry.installForOwner(FakeLocationFeature.ID, () -> FakeLocationFeature.isEnabled(context),
                 () -> FakeLocationFeature.installCached(context, classLoader));
+        if (!SkipWebRiskHooker.installChildProcessHook(context, classLoader)) {
+            if (SkipWebRiskHooker.isEnabledChildProcess(context)) {
+                complete = false;
+                registry.preventHotReload("跳过网页风险子进程任务已调度");
+            }
+            SkipWebRiskHooker.scheduleChildProcessHook(context, classLoader);
+        }
         if (applicationReady) {
             ScriptPluginRuntime.installAppBrandProcess(
                     context,

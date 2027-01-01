@@ -69,7 +69,7 @@ internal fun ConversationTabsMiuixPage(context: Context, onBack: () -> Unit) {
     var previewSelectedId by remember { mutableStateOf("all") }
     val latestConfig by rememberUpdatedState(config)
     val imported = remember { mutableSetOf<String>() }
-    val listState = rememberLazyListState()
+    val settingsTabs = rememberSettingsTabs("基础设置", "外观样式", "标签管理")
     val editorState = rememberLazyListState()
     val isDark = isSystemInDarkTheme()
 
@@ -244,23 +244,30 @@ internal fun ConversationTabsMiuixPage(context: Context, onBack: () -> Unit) {
                 }
                 PageScaffold(title = "标签分组", largeTitle = "标签分组", scrollBehavior = scroll,
                     onBack = onBack, bottomBar = { BottomActionBar(primaryText = "返回", onPrimaryClick = onBack) }) { padding ->
-                    LazyColumn(modifier = Modifier.fillMaxSize().nestedScroll(scroll.nestedScrollConnection),
-                        state = listState, contentPadding = PaddingValues(top = padding.calculateTopPadding() + 8.dp,
-                            bottom = padding.calculateBottomPadding() + 84.dp)) {
-                        item {
+                    SettingsTabColumn(
+                        tabs = settingsTabs,
+                        showTabs = config.enabled,
+                        modifier = Modifier.fillMaxSize().nestedScroll(scroll.nestedScrollConnection),
+                        contentPadding = PaddingValues(
+                            top = padding.calculateTopPadding() + 8.dp,
+                            bottom = padding.calculateBottomPadding() + 84.dp
+                        )
+                    ) {
+                        if (!config.enabled || settingsTabs.selectedIndex == 0) item {
                             SettingsCard {
                                 SwitchRow(checked = config.enabled, title = "启用标签分组",
                                     summary = "在微信会话首页上方显示液态玻璃分段标签栏",
                                     onCheckedChange = { save(config.copy(enabled = it)) })
-                                if (config.enabled) {
-                                    InsetDivider()
+                            }
+                        }
+                        if (config.enabled && settingsTabs.selectedIndex == 1) {
+                            item {
+                                SettingsCard {
                                     SwitchRow(checked = config.showUnreadBadges, title = "显示分组未读数",
                                         summary = "在每个分组标签右上角显示未读消息数角标",
                                         onCheckedChange = { save(config.copy(showUnreadBadges = it)) })
                                 }
                             }
-                        }
-                        if (config.enabled) {
                             item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "效果预览") }
                             item {
                                 SettingsCard {
@@ -302,7 +309,8 @@ internal fun ConversationTabsMiuixPage(context: Context, onBack: () -> Unit) {
                                     }
                                 }
                             }
-                            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "标签") }
+                        }
+                        if (config.enabled && settingsTabs.selectedIndex == 2) {
                             config.tabs.forEachIndexed { index, tab ->
                                 item(key = tab.id) {
                                     SettingsCard(modifier = Modifier.padding(top = 6.dp)) {

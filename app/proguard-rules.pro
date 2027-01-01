@@ -16,6 +16,8 @@
 
 -keep class h.Hchat.hooks.items.script.ScriptPluginRuntime { *; }
 -keep class h.Hchat.hooks.items.script.ScriptPluginBridge { *; }
+-keep class h.Hchat.hooks.items.script.ScriptHooks { *; }
+-keep class h.Hchat.hooks.items.script.compat.** { *; }
 -keep class h.Hchat.hooks.items.script.ScriptFloatingGlassBarHandle { *; }
 -keep class h.Hchat.hooks.items.script.ScriptDexKitBridge { *; }
 -keep class h.Hchat.hooks.items.script.ScriptWaBridge { *; }

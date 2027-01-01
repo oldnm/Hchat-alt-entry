@@ -358,29 +358,42 @@ class HookRegistry private constructor() {
         }
     }
 
-    fun hook(method: Member, callback: MethodHook): HookHandle = synchronized(lock) {
+    fun hook(method: Member, callback: MethodHook): HookHandle = hook(method, callback.priority, callback)
+
+    // 脚本允许在同一方法上独立注册多个回调，句柄由各插件持有，不占用内置 Hook 的命名槽位。
+    internal fun hook(method: Member, priority: Int, callback: XposedInterface.Hooker): HookHandle = synchronized(lock) {
         require(method is Executable) { "只能 Hook 方法或构造器: $method" }
         if (!isInstallationGenerationActive(installationGeneration())) {
             throw CancellationException("安装代次已失效")
         }
+        val mode = if (callback is MethodHook) XposedInterface.ExceptionMode.PASSTHROUGH
+            else XposedInterface.ExceptionMode.PROTECTIVE
         val handle = framework.hook(method)
-            .setPriority(callback.priority)
-            .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
+            .setPriority(priority)
+            .setExceptionMode(mode)
             .intercept(wrap(callback))
         unhooks[handle] = owner.get() ?: "shared"
         handle
     }
 
     fun hookAllMethods(owner: Class<*>, name: String, callback: MethodHook): Set<HookHandle> =
-        hookAll(KavaReflector.declaredMethods(owner).filter { it.name == name && !Modifier.isAbstract(it.modifiers) }, callback)
+        hookAllMethods(owner, name, callback.priority, callback)
+
+    internal fun hookAllMethods(owner: Class<*>, name: String, priority: Int, callback: XposedInterface.Hooker): Set<HookHandle> {
+        val methods = KavaReflector.declaredMethods(owner).filter { it.name == name && !Modifier.isAbstract(it.modifiers) }
+        return hookAll(methods, priority, callback)
+    }
 
     fun hookAllConstructors(owner: Class<*>, callback: MethodHook): Set<HookHandle> =
-        hookAll(KavaReflector.declaredConstructors(owner), callback)
+        hookAllConstructors(owner, callback.priority, callback)
 
-    private fun hookAll(methods: List<Executable>, callback: MethodHook): Set<HookHandle> = synchronized(lock) {
+    internal fun hookAllConstructors(owner: Class<*>, priority: Int, callback: XposedInterface.Hooker): Set<HookHandle> =
+        hookAll(KavaReflector.declaredConstructors(owner), priority, callback)
+
+    private fun hookAll(methods: List<Executable>, priority: Int, callback: XposedInterface.Hooker): Set<HookHandle> = synchronized(lock) {
         val installed = linkedSetOf<HookHandle>()
         try {
-            methods.mapTo(installed) { hook(it, callback) }
+            methods.mapTo(installed) { hook(it, priority, callback) }
         } catch (error: Throwable) {
             installed.forEach { handle -> runCatching { unhook(handle) } }
             throw error
